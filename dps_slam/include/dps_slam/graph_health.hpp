@@ -31,7 +31,9 @@
 #ifndef DPS_SLAM__GRAPH_HEALTH_HPP_
 #define DPS_SLAM__GRAPH_HEALTH_HPP_
 
+#include <algorithm>
 #include <limits>
+#include <vector>
 
 #include <g2o/core/optimizable_graph.h>
 #include <g2o/types/slam3d/edge_se3.h>
@@ -73,11 +75,22 @@ struct GraphChi2
 // SparseOptimizer::chi2() only sums the errors the edges hold, and computeActiveErrors() only
 // fills those of the active set that initializeOptimization() builds, so an edge added since the
 // last optimization would otherwise contribute uninitialized memory.
+// The edges are summed in the order they were added: the graph's edge set is ordered by address,
+// which would make the sums' last bits depend on the heap.
 inline GraphChi2 graphChi2(g2o::OptimizableGraph & _graph)
 {
-  GraphChi2 out;
+  std::vector<g2o::OptimizableGraph::Edge *> edges;
+  edges.reserve(_graph.edges().size());
   for (auto * hyper_edge : _graph.edges()) {
-    auto * edge = static_cast<g2o::OptimizableGraph::Edge *>(hyper_edge);
+    edges.push_back(static_cast<g2o::OptimizableGraph::Edge *>(hyper_edge));
+  }
+  std::sort(
+    edges.begin(), edges.end(),
+    [](const g2o::OptimizableGraph::Edge * a, const g2o::OptimizableGraph::Edge * b) {
+      return a->internalId() < b->internalId();
+    });
+  GraphChi2 out;
+  for (auto * edge : edges) {
     edge->computeError();
     const double chi2 = edge->chi2();
     const int dim = edge->dimension();
