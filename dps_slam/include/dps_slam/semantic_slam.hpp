@@ -184,6 +184,13 @@ private:
   // Treat Line2D detections as vertical planes of a gravity-aligned (yaw-only) frame and
   // tilt them by the sensor's roll/pitch, instead of as planes vertical in the sensor frame.
   bool line_detections_gravity_aligned_ = true;
+  // Variance asserting a wall-line plane vertical (wall_elevation_std_deg, rad^2)
+  double wall_elevation_var_ = 1e-3;
+  // Move a line's [theta, rho] covariance with it into the robot frame (the lever arm of the
+  // sensor offset correlates rho with theta)
+  bool line_covariance_transform_ = false;
+  // Scales a wall line's [theta, rho] covariance (not detection_covariance_factor's fallback)
+  double wall_covariance_scale_ = 1.0;
   // Labels of POINT detections mapped as 3D point landmarks ("gate" and, e.g., box3d's object classes)
   std::vector<std::string> point_labels_ = {"gate"};
   // Labels of POSE detections mapped as SE3 landmarks ("aruco" and, e.g., box3d's 3D boxes of any class)

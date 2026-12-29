@@ -36,6 +36,10 @@
  */
 
 #include "dps_slam/semantic_slam.hpp"
+
+#include <optional>
+
+#include "dps_slam/line_cov.hpp"
 #include <Eigen/src/Core/Matrix.h>
 #include <Eigen/src/Geometry/Transform.h>
 #include <eigen3/Eigen/src/Geometry/Transform.h>
@@ -102,6 +106,18 @@ SemanticSlam::SemanticSlam(rclcpp::NodeOptions & options)
       this->get_parameter("line_detections_gravity_aligned").as_bool();
   }
   PARAM(PRINT_VAR(line_detections_gravity_aligned_));
+  {
+    const double elevation_std_deg = this->get_parameter_or("wall_elevation_std_deg", -1.0);
+    if (elevation_std_deg > 0.0) {
+      const double s = elevation_std_deg * M_PI / 180.0;
+      wall_elevation_var_ = s * s;
+    }
+  }
+  line_covariance_transform_ = this->get_parameter_or("line_covariance_transform", false);
+  PARAM(PRINT_VAR(wall_elevation_var_));
+  PARAM(PRINT_VAR(line_covariance_transform_));
+  wall_covariance_scale_ = this->get_parameter_or("wall_covariance_scale", 1.0);
+  PARAM(PRINT_VAR(wall_covariance_scale_));
 
   if (this->has_parameter("point_labels")) {
     point_labels_ = this->get_parameter("point_labels").as_string_array();
@@ -831,6 +847,7 @@ void SemanticSlam::processLineDetection(
 
   // Transform the plane into the robot frame if it arrives in another frame.
   std::string ref_frame = _header.frame_id;
+  std::optional<Eigen::Vector3d> line_translation;  // of the ref -> robot transform applied
   if (!ref_frame.empty() && ref_frame != robot_frame_) {
     std::chrono::nanoseconds tf_timeout =
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0));
@@ -840,6 +857,7 @@ void SemanticSlam::processLineDetection(
       Eigen::Isometry3d ref_to_robot_iso = convertToIsometry3d(ref_to_robot.transform);
       plane = ref_to_robot_iso * plane;
       for (auto & p : boundary) {p = ref_to_robot_iso * p;}
+      line_translation = ref_to_robot_iso.translation();
       DEBUG(
         "Wall '" << line_id << "' AFTER transform [" << robot_frame_ << "]: normal=("
           << plane.normal().x() << ", " << plane.normal().y() << ", " << plane.normal().z()
@@ -860,21 +878,22 @@ void SemanticSlam::processLineDetection(
   }
 
   // Map the line's 2x2 covariance [theta, distance] into the plane's 3x3
-  // [azimuth, elevation, distance]: theta -> azimuth, distance -> distance,
-  // and tightly constrain elevation to assert the plane is vertical.
+  // [azimuth, elevation, distance] of the edge error (lineToPlaneCovariance), and tightly
+  // constrain elevation to assert the plane is vertical.
   Eigen::Map<const Eigen::Matrix<double, 2, 2, Eigen::RowMajor>> line_covariance(
     _msg.geometry.line.covariance.data());
   Eigen::Matrix<double, 3, 3> plane_covariance = Eigen::Matrix3d::Zero();
   if (!line_covariance.isZero()) {
-    plane_covariance(0, 0) = line_covariance(0, 0);
-    plane_covariance(0, 2) = line_covariance(0, 1);
-    plane_covariance(2, 0) = line_covariance(1, 0);
-    plane_covariance(2, 2) = line_covariance(1, 1);
+    Eigen::Matrix2d line_cov = line_covariance * wall_covariance_scale_;
+    if (line_covariance_transform_ && line_translation) {
+      line_cov = dps_slam::transformLineCovariance(line_cov, plane.normal(), *line_translation);
+    }
+    plane_covariance = dps_slam::lineToPlaneCovariance(line_cov, wall_elevation_var_);
   } else {
     plane_covariance(0, 0) = detection_covariance_factor_;
     plane_covariance(2, 2) = detection_covariance_factor_;
+    plane_covariance(1, 1) = wall_elevation_var_;
   }
-  plane_covariance(1, 1) = 1e-3;  // elevation: assert verticality
 
   bool detections_are_absolute = false;
 
