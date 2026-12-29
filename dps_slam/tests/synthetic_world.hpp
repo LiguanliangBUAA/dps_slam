@@ -143,10 +143,20 @@ public:
 
   OptimizerG2O & optimizer() {return optimizer_;}
 
-  // One odometry message; true when it added a main-graph keyframe.
-  bool odometry(const Pose & _odom)
+  // When set, drive() sends with odometry k FR-LIO's accumulated drift covariance P_drift = k *
+  // drift_per_step_ (world tangent, as odom_drift), for odom_covariance_mode drift_full.
+  std::optional<Cov6> drift_per_step_;
+
+  // One odometry message, with its P_drift if given; true when it added a main-graph keyframe.
+  bool odometry(const Pose & _odom, const Cov6 * _drift = nullptr)
   {
-    last_odom_ = {_odom, odom_covariance_};
+    last_odom_ = OdometryWithCovariance();
+    last_odom_.odometry = _odom;
+    last_odom_.covariance = odom_covariance_;
+    if (_drift) {
+      last_odom_.drift = *_drift;
+      last_odom_.has_drift = true;
+    }
     return optimizer_.handleNewOdom(last_odom_);
   }
 
@@ -172,7 +182,12 @@ public:
     std::mt19937 rng(_seed);
     std::normal_distribution<double> gauss(0.0, 1.0);
     for (size_t k = 0; k < _truth.size(); ++k) {
-      odometry(_odom[k]);
+      if (drift_per_step_) {
+        const Cov6 drift = static_cast<double>(k) * *drift_per_step_;
+        odometry(_odom[k], &drift);
+      } else {
+        odometry(_odom[k]);
+      }
       std::vector<std::pair<std::string, g2o::Plane3D>> seen;
       for (const auto & w : _walls) {
         g2o::Plane3D body = _truth[k].inverse() * w.plane;

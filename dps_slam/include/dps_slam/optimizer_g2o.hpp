@@ -78,6 +78,13 @@ struct OptimizerG2OParameters
   double odom_yaw_covariance_floor = -1.0;
   // x, y, z only; < 0 uses odom_covariance_floor.
   double odom_translation_covariance_floor = -1.0;
+  // How an odometry edge's covariance is made: "message" (the message's, as is), "diag_diff"
+  // (difference of the diagonals of two messages') or "drift_full" (driftToEdgeCov() of the two
+  // poses' odom_drift P_drift, full matrix). Empty: calculate_odom_covariance picks diag_diff or
+  // message, as before the parameter existed.
+  std::string odom_covariance_mode = "";
+  // drift_full: lower bound of the edge covariance's eigenvalues (m^2 / rad^2).
+  double odom_drift_covariance_floor = 1e-6;
   // Std (deg) of a prior keeping every wall (plane) landmark vertical; <= 0 disables it.
   double wall_vertical_prior_std_deg = 0.0;
   double wall_manhattan_prior_std_deg = 0.0;
@@ -177,6 +184,10 @@ private:
   double odom_covariance_floor_ = 1e-4;
   double odom_yaw_covariance_floor_ = -1.0;
   double odom_translation_covariance_floor_ = -1.0;
+  enum class OdomCovarianceMode {Message, DiagDiff, DriftFull};
+  OdomCovarianceMode odom_covariance_mode_ = OdomCovarianceMode::Message;
+  double odom_drift_covariance_floor_ = 1e-6;
+  size_t odom_without_drift_ = 0;  // drift_full: odometry that came without a P_drift
   double wall_vertical_prior_std_rad_ = 0.0;
   double wall_manhattan_prior_std_rad_ = 0.0;
   double wall_manhattan_reference_yaw_rad_ = 0.0;

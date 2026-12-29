@@ -75,6 +75,10 @@ public:
   SemanticSlam(rclcpp::NodeOptions & options);
   ~SemanticSlam() {}
   void odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
+  // FR-LIO's odom_drift (odom_drift_topic) as the odometry, with its P_drift.
+  void odomDriftCallback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
+  void processOdometryMessage(
+    const nav_msgs::msg::Odometry::SharedPtr msg, const Eigen::Matrix<double, 6, 6> * _drift);
   void poseStampedCallback(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
 
   void detectionsCallback(const dps_slam_msgs::msg::DetectionWithIDArray::SharedPtr msg);
@@ -108,7 +112,8 @@ private:
   void processOdometryReceived(
     const Eigen::Isometry3d _odom_pose,
     const Eigen::MatrixXd _odom_covariance,
-    const std_msgs::msg::Header & _header);
+    const std_msgs::msg::Header & _header,
+    const Eigen::Matrix<double, 6, 6> * _drift = nullptr);
   // Geometry-level handlers: one per geometric representation. The object type (label)
   // is checked inside each handler for type-specific behavior (covariance, association, ...).
   void processPoseDetection(
@@ -140,6 +145,7 @@ private:
     const OdometryInfo _detection_odometry_info);
 
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr odom_drift_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_;
 
   rclcpp::Subscription<dps_slam_msgs::msg::DetectionWithIDArray>::SharedPtr detections_sub_;

@@ -72,7 +72,11 @@ SemanticSlam::SemanticSlam(rclcpp::NodeOptions & options)
 
 
 // PARAMETERS
-  std::string odometry_topic = this->get_parameter("odometry_topic").as_string();
+  // Optional with odom_drift_topic, which is the odometry then.
+  std::string odometry_topic;
+  this->get_parameter_or("odometry_topic", odometry_topic, std::string(""));
+  std::string odom_drift_topic;
+  this->get_parameter_or("odom_drift_topic", odom_drift_topic, std::string(""));
   std::string pose_topic = this->get_parameter("pose_topic").as_string();
   std::string corrected_localization_topic =
     this->get_parameter("corrected_localization_topic").as_string();
@@ -146,7 +150,19 @@ SemanticSlam::SemanticSlam(rclcpp::NodeOptions & options)
 
 
 // ROS2
-  if (!odometry_topic.empty()) {
+  if (!odom_drift_topic.empty()) {
+    odom_drift_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      odom_drift_topic, sensor_qos,
+      std::bind(&SemanticSlam::odomDriftCallback, this, std::placeholders::_1));
+    PARAM("Odometry from FR-LIO's drift topic (odometry_topic unused): " << odom_drift_topic);
+    std::string mode;
+    this->get_parameter_or("odom_covariance_mode", mode, std::string(""));
+    if (mode != "drift_full") {
+      RCLCPP_WARN(this->get_logger(),
+        "odom_drift_topic is meant for odom_covariance_mode drift_full: otherwise the edges take "
+        "the absolute P_drift as their covariance");
+    }
+  } else if (!odometry_topic.empty()) {
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       odometry_topic, sensor_qos,
       std::bind(&SemanticSlam::odomCallback, this, std::placeholders::_1));
@@ -283,13 +299,18 @@ void SemanticSlam::poseStampedCallback(const geometry_msgs::msg::PoseStamped::Sh
 void SemanticSlam::processOdometryReceived(
   const Eigen::Isometry3d _odom_pose,
   const Eigen::MatrixXd _odom_covariance,
-  const std_msgs::msg::Header & _header)
+  const std_msgs::msg::Header & _header,
+  const Eigen::Matrix<double, 6, 6> * _drift)
 {
   if (!_odom_pose.translation().isZero()) {
   // DEBUG_START_TIMER
     OdometryWithCovariance odometry_received_;
     odometry_received_.odometry = _odom_pose;
     odometry_received_.covariance = _odom_covariance;
+    if (_drift) {
+      odometry_received_.drift = *_drift;
+      odometry_received_.has_drift = true;
+    }
 
     // TODO(dps): Define how to use this
     // msg->header.stamp;
@@ -345,6 +366,25 @@ void SemanticSlam::processOdometryReceived(
 
 void SemanticSlam::odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg)
 {
+  processOdometryMessage(msg, nullptr);
+}
+
+// odom_drift as the odometry: FR-LIO's /odom pose and stamp, with its P_drift. Taking it from one
+// topic avoids pairing two best-effort streams, and /odom at IMU rate, always ready, would starve a
+// second subscription of the same callback group anyway.
+void SemanticSlam::odomDriftCallback(
+  const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg)
+{
+  const Eigen::Matrix<double, 6, 6> drift =
+    Eigen::Map<const Eigen::Matrix<double, 6, 6, Eigen::RowMajor>>(msg->pose.covariance.data());
+  if (drift.isZero()) {return;}  // FR-LIO's first scans: no drift accumulated yet
+  // The drift stands in for the message's covariance too (non-zero, and only drift_full reads it).
+  processOdometryReceived(convertToIsometry3d(msg->pose.pose), drift, msg->header, &drift);
+}
+
+void SemanticSlam::processOdometryMessage(
+  const nav_msgs::msg::Odometry::SharedPtr msg, const Eigen::Matrix<double, 6, 6> * _drift)
+{
   Eigen::Isometry3d odom_isometry;
   if (msg->header.frame_id == "global" && msg->child_frame_id == "imu") {
     odom_isometry = getOdometryFromOpenVins(*msg);
@@ -356,7 +396,7 @@ void SemanticSlam::odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg)
   // WARN("Odometry covariance: " << odom_covariance);
   // Eigen::Matrix<double, 6, 6> odom_covariance = Eigen::MatrixXd::Identity(6, 6) * 10e-5;
   // odom_covariance(0,0) = 10e-3;
-  processOdometryReceived(odom_isometry, odom_covariance, msg->header);
+  processOdometryReceived(odom_isometry, odom_covariance, msg->header, _drift);
 }
 
 void SemanticSlam::detectionsCallback(
@@ -383,6 +423,8 @@ void SemanticSlam::detectionsCallback(
       tf_buffer_->lookupTransform(odom_frame_, robot_frame_, target_ts, tf_timeout);
     detection_odometry.odometry = convertToIsometry3d(detection_odometry_transform.transform);
     detection_odometry.covariance = last_odometry_received_.covariance;
+    detection_odometry.drift = last_odometry_received_.drift;
+    detection_odometry.has_drift = last_odometry_received_.has_drift;
   } catch (const tf2::TransformException & ex) {
     RCLCPP_INFO(
       this->get_logger(), "Could not transform %s to %s: %s", odom_frame_.c_str(),
@@ -1121,6 +1163,10 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     optimizer_params.odom_translation_covariance_floor =
       this->get_parameter("odom_translation_covariance_floor").as_double();
   }
+  this->get_parameter_or(
+    "odom_covariance_mode", optimizer_params.odom_covariance_mode, std::string(""));
+  this->get_parameter_or(
+    "odom_drift_covariance_floor", optimizer_params.odom_drift_covariance_floor, 1e-6);
   if (this->has_parameter("wall_vertical_prior_std_deg")) {
     optimizer_params.wall_vertical_prior_std_deg =
       this->get_parameter("wall_vertical_prior_std_deg").as_double();

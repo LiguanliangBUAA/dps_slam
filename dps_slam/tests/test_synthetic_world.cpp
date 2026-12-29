@@ -5,6 +5,11 @@
 
 #include <vector>
 
+#include <g2o/types/slam3d/edge_se3.h>
+
+#include "dps_slam/odom_cov.hpp"
+#include "g2o/g2o_edge_types.hpp"
+
 #include "synthetic_world.hpp"
 
 namespace
@@ -98,6 +103,85 @@ TEST(SyntheticWorld, RunsAreBitForBitRepeatable)
     EXPECT_TRUE(pa[i].matrix() == pb[i].matrix()) << "keyframe " << i;
   }
   EXPECT_EQ(a.health().total.chi2, b.health().total.chi2);
+}
+
+// odom_covariance_mode drift_full (plan.md A1.4): every odometry edge of both graphs carries the
+// information of driftToEdgeCov() between its two keyframes' P_drift, rotated into the first.
+// The drift grows along the map's x 25 times faster than along y, so the edges of the loop's
+// x-going and y-going sides see it along their body x and body y in turn.
+size_t checkDriftEdges(
+  GraphG2O & graph, const std::vector<synth::Pose> & odom, const synth::Cov6 & per_step,
+  double floor, size_t & mismatched)
+{
+  std::vector<Eigen::Matrix<double, 6, 6>> infos;
+  for (auto * e : graph.graph_->edges()) {
+    if (auto * se3 = dynamic_cast<g2o::EdgeSE3 *>(e)) {infos.push_back(se3->information());}
+  }
+  auto index = [&](const synth::Pose & raw) -> long {
+      for (size_t k = 0; k < odom.size(); ++k) {
+        if (odom[k].translation() == raw.translation()) {return static_cast<long>(k);}
+      }
+      return -1;
+    };
+  const auto raws = graph.getOdomKeyframeRawPoses();
+  size_t checked = 0;
+  for (size_t n = 1; n < raws.size(); ++n) {
+    const long i = index(raws[n - 1]), j = index(raws[n]);
+    if (i < 0 || j < 0) {continue;}  // the graph's anchors at the origin
+    const Eigen::Matrix<double, 6, 6> expected = g2o_custom::se3InformationFromCovariance(
+      dps_slam::driftToEdgeCov(i * per_step, j * per_step, raws[n - 1].rotation(), floor));
+    bool found = false;
+    for (const auto & info : infos) {
+      if ((info - expected).norm() <= 1e-9 * expected.norm()) {found = true; break;}
+    }
+    mismatched += found ? 0 : 1;
+    ++checked;
+  }
+  return checked;
+}
+
+TEST(SyntheticWorld, DriftFullOdometryEdges)
+{
+  synth::Cov6 per_step = synth::Cov6::Zero();
+  per_step.diagonal() << 2.5e-5, 1e-6, 1e-6, 1e-7, 1e-7, 4e-7;
+  OptimizerG2OParameters params = synth::realParameters();
+  params.odom_covariance_mode = "drift_full";
+  params.odom_drift_covariance_floor = 1e-8;
+  synth::Run run(params);
+  run.drift_per_step_ = per_step;
+  const auto odom = synth::withYawDrift(kTruth, 2e-3);
+  run.drive(kTruth, odom, kRoom, {0.005, 0.005, 0.01});
+
+  size_t main_bad = 0, temp_bad = 0;
+  const size_t main_n = checkDriftEdges(*run.optimizer().main_graph, odom, per_step, 1e-8, main_bad);
+  const size_t temp_n = checkDriftEdges(*run.optimizer().temp_graph, odom, per_step, 1e-8, temp_bad);
+  EXPECT_GT(main_n, 25u);
+  EXPECT_EQ(main_bad, 0u) << "of " << main_n << " main-graph odometry edges";
+  EXPECT_GT(temp_n, 0u);
+  EXPECT_EQ(temp_bad, 0u) << "of " << temp_n << " temp-graph odometry edges";
+
+  // And the corrections still work with these weights.
+  const Matched kf = matchKeyframes(run, kTruth, odom);
+  EXPECT_LT(maxPositionError(kf.slam, kf.truth), 0.25 * maxPositionError(kf.raw, kf.truth));
+  std::cout << "drift_full: " << main_n << " main and " << temp_n << " temp edges checked; max "
+            << "keyframe error " << maxPositionError(kf.slam, kf.truth) << " m" << std::endl;
+}
+
+// The message's covariance stays the default: no mode and no drift is the run before A1.4.
+TEST(SyntheticWorld, DriftIsIgnoredOutsideDriftFull)
+{
+  synth::Cov6 per_step = synth::Cov6::Zero();
+  per_step.diagonal() << 2.5e-5, 1e-6, 1e-6, 1e-7, 1e-7, 4e-7;
+  const auto odom = synth::withYawDrift(kTruth, 2e-3);
+  synth::Run plain, with_drift;
+  with_drift.drift_per_step_ = per_step;
+  plain.drive(kTruth, odom, kRoom, {0.005, 0.005, 0.01});
+  with_drift.drive(kTruth, odom, kRoom, {0.005, 0.005, 0.01});
+  const auto a = plain.keyframePoses(), b = with_drift.keyframePoses();
+  ASSERT_EQ(a.size(), b.size());
+  for (size_t i = 0; i < a.size(); ++i) {
+    EXPECT_TRUE(a[i].matrix() == b[i].matrix()) << "keyframe " << i;
+  }
 }
 
 }  // namespace

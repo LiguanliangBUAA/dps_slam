@@ -52,6 +52,7 @@
 #include "utils/debug_utils.hpp"
 #include "utils/csv_logger.hpp"
 #include "dps_slam/graph_health.hpp"
+#include "dps_slam/odom_cov.hpp"
 #include <chrono>
 #include <fstream>
 
@@ -96,7 +97,20 @@ bool OptimizerG2O::generateOdometryInfo(
     // ABSOLUTE ODOMETRY
     _odometry_info.odom_ref = _new_odometry.odometry;
     _odometry_info.increment = _last_odometry_added.odometry.inverse() * _odometry_info.odom_ref;
-    if (calculate_odom_covariance_) {
+    const bool drift_full = odom_covariance_mode_ == OdomCovarianceMode::DriftFull;
+    if (drift_full && !_new_odometry.has_drift && odom_without_drift_++ % 1000 == 0) {
+      WARN("odom_covariance_mode drift_full: odometry without odom_drift (" <<
+        odom_without_drift_ << " so far), using the message's covariance");
+    }
+    if (drift_full && _new_odometry.has_drift) {
+      // The last keyframe's P_drift; none (the graph's origin, or a keyframe that came without
+      // one) counts as zero, which over- rather than understates the edge's covariance.
+      const Eigen::Matrix<double, 6, 6> drift_i = _last_odometry_added.has_drift ?
+        _last_odometry_added.drift : Eigen::Matrix<double, 6, 6>::Zero();
+      _odometry_info.covariance_matrix = dps_slam::driftToEdgeCov(
+        drift_i, _new_odometry.drift, _last_odometry_added.odometry.rotation(),
+        odom_drift_covariance_floor_);
+    } else if (odom_covariance_mode_ == OdomCovarianceMode::DiagDiff) {
       // WARN("Calculating odometry covariance");
       _odometry_info.covariance_matrix = Eigen::MatrixXd::Zero(6, 6);
       _odometry_info.covariance_matrix(0, 0) = fabs(_new_odometry.covariance(0, 0) - 
@@ -124,15 +138,18 @@ bool OptimizerG2O::generateOdometryInfo(
     // any wall-driven correction hard enough to destabilize the optimizer. Floor it
     // (default 1e-4, the same floor walls use). Lower it when the odometry message itself
     // carries a deliberate small covariance to be used as is (calculate_odom_covariance off).
-    Eigen::VectorXd floors = Eigen::VectorXd::Constant(6, odom_covariance_floor_);
-    if (odom_yaw_covariance_floor_ >= 0.0) {
-      floors(5) = odom_yaw_covariance_floor_;
+    // drift_full has its own floor, on the eigenvalues (driftToEdgeCov()).
+    if (!(drift_full && _new_odometry.has_drift)) {
+      Eigen::VectorXd floors = Eigen::VectorXd::Constant(6, odom_covariance_floor_);
+      if (odom_yaw_covariance_floor_ >= 0.0) {
+        floors(5) = odom_yaw_covariance_floor_;
+      }
+      if (odom_translation_covariance_floor_ >= 0.0) {
+        floors.head<3>().setConstant(odom_translation_covariance_floor_);
+      }
+      _odometry_info.covariance_matrix.diagonal() =
+        _odometry_info.covariance_matrix.diagonal().cwiseMax(floors);
     }
-    if (odom_translation_covariance_floor_ >= 0.0) {
-      floors.head<3>().setConstant(odom_translation_covariance_floor_);
-    }
-    _odometry_info.covariance_matrix.diagonal() =
-      _odometry_info.covariance_matrix.diagonal().cwiseMax(floors);
   }
   _odometry_info.map_ref = initial_earth_to_map_transform_ * _odometry_info.odom_ref;
   // _odometry_info.map_ref = earth_map_transform_ * _odometry_info.odom_ref;
@@ -185,6 +202,8 @@ bool OptimizerG2O::handleNewOdom(
     std::lock_guard<std::mutex> lock(graph_mutex_);
     last_odometry_added_.odometry = new_odometry_info.odom_ref;
     last_odometry_added_.covariance = _new_odometry.covariance;
+    last_odometry_added_.drift = _new_odometry.drift;
+    last_odometry_added_.has_drift = _new_odometry.has_drift;
     main_graph->addNewKeyframe(
       new_odometry_info.map_ref, new_odometry_info.increment,
       new_odometry_info.covariance_matrix);
@@ -495,6 +514,8 @@ bool OptimizerG2O::checkAddingNewDetection(
 
   last_detection_odometry_added_.odometry = _detection_odometry_info.odom_ref;
   last_detection_odometry_added_.covariance = _detection_odometry.covariance;
+  last_detection_odometry_added_.drift = _detection_odometry.drift;
+  last_detection_odometry_added_.has_drift = _detection_odometry.has_drift;
 
   return true;
 }
@@ -538,6 +559,22 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   earth_map_transform_ = initial_earth_to_map_transform_;
   storeTransformCache();
   calculate_odom_covariance_ = _params.calculate_odom_covariance_;
+  if (_params.odom_covariance_mode.empty()) {
+    odom_covariance_mode_ = calculate_odom_covariance_ ?
+      OdomCovarianceMode::DiagDiff : OdomCovarianceMode::Message;
+  } else if (_params.odom_covariance_mode == "message") {
+    odom_covariance_mode_ = OdomCovarianceMode::Message;
+  } else if (_params.odom_covariance_mode == "diag_diff") {
+    odom_covariance_mode_ = OdomCovarianceMode::DiagDiff;
+  } else if (_params.odom_covariance_mode == "drift_full") {
+    odom_covariance_mode_ = OdomCovarianceMode::DriftFull;
+  } else {
+    ERROR("Unknown odom_covariance_mode '" << _params.odom_covariance_mode <<
+      "' (message, diag_diff or drift_full): using calculate_odom_covariance");
+    odom_covariance_mode_ = calculate_odom_covariance_ ?
+      OdomCovarianceMode::DiagDiff : OdomCovarianceMode::Message;
+  }
+  odom_drift_covariance_floor_ = _params.odom_drift_covariance_floor;
   restrict_map_odom_correction_to_xy_yaw_ = _params.restrict_map_odom_correction_to_xy_yaw;
   level_keyframes_to_odometry_ = _params.level_keyframes_to_odometry;
   throttle_detections_ = _params.throttle_detections;
@@ -569,6 +606,9 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   PARAM(PRINT_VAR(main_graph_odometry_distance_threshold_if_detections_));
   PARAM(PRINT_VAR(map_odom_transform_alpha_));
   PARAM(PRINT_VAR(calculate_odom_covariance_));
+  PARAM("odom_covariance_mode: " << static_cast<int>(odom_covariance_mode_) <<
+    " (0 message, 1 diag_diff, 2 drift_full), odom_drift_covariance_floor: " <<
+    odom_drift_covariance_floor_);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));
