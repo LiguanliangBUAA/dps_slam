@@ -51,6 +51,7 @@
 #include "utils/general_utils.hpp"
 #include "utils/debug_utils.hpp"
 #include "utils/csv_logger.hpp"
+#include "dps_slam/graph_health.hpp"
 #include <chrono>
 #include <fstream>
 
@@ -404,11 +405,11 @@ bool OptimizerG2O::handleNewOdom(
   {
     std::lock_guard<std::mutex> lock(graph_mutex_);
 
-    // chi2() sums the error vectors the edges currently hold; edges added since
-    // the last optimization hold uninitialized ones, so the errors must be
-    // computed before the value is read or the log records garbage.
-    main_graph->graph_->computeActiveErrors();
-    double chi2_before = main_graph->graph_->chi2();
+    // chi2() sums the error vectors the edges currently hold, and computeActiveErrors() only
+    // fills the active set's, which initializeOptimization() has not yet extended to the edges
+    // added since the last optimization: graphChi2() computes every edge's error itself.
+    const dps_slam::GraphChi2 health_before = dps_slam::graphChi2(*main_graph->graph_);
+    double chi2_before = health_before.total.chi2;
     auto opt_start = std::chrono::steady_clock::now();
     main_graph->optimizeGraph();
     auto opt_end = std::chrono::steady_clock::now();
@@ -428,6 +429,9 @@ bool OptimizerG2O::handleNewOdom(
         static_cast<int>(main_graph->graph_->edges().size()),
         chi2_before, chi2_after, opt_ms,
         map_odom_tranform_, optimized, corrected);
+      csv_logger_->logHealth(
+        static_cast<int>(main_graph->graph_->vertices().size()),
+        health_before, dps_slam::graphChi2(*main_graph->graph_));
     }
   }
 

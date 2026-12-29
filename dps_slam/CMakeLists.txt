@@ -174,6 +174,7 @@ if(BUILD_TESTING)
     tests/test_cylinder_axis.cpp
     tests/test_line3d.cpp
     tests/test_odom_information.cpp
+    tests/test_graph_health.cpp
     src/g2o_edge_types.cpp)
 
   if(TEST_SOURCE_CPP_FILES)

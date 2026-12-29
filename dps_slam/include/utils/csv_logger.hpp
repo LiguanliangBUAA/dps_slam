@@ -34,6 +34,8 @@
 #include <cstdio>
 #include <string>
 
+#include "dps_slam/graph_health.hpp"
+
 class CsvLogger
 {
 public:
@@ -45,6 +47,7 @@ public:
     detection_file_ = fopen((output_dir + "/slam_detections.csv").c_str(), "w");
     merge_file_ = fopen((output_dir + "/slam_merges.csv").c_str(), "w");
     fixed_file_ = fopen((output_dir + "/slam_fixed_objects.csv").c_str(), "w");
+    health_file_ = fopen((output_dir + "/slam_health.csv").c_str(), "w");
 
     if (odom_file_) {
       fprintf(odom_file_,
@@ -73,6 +76,14 @@ public:
     if (fixed_file_) {
       fprintf(fixed_file_, "id,type,earth_x,earth_y,earth_z,map_x,map_y,map_z\n");
     }
+    if (health_file_) {
+      // One row per main-graph optimization. chi2 is the plain one (no robust kernel); a group's
+      // chi2 / dim near 1 means its information matrices match the residuals it sees.
+      fprintf(health_file_,
+        "keyframe,main_nodes,main_edges,dim,chi2_before,chi2_after,chi2_per_dim_before,"
+        "chi2_per_dim_after,odom_edges,odom_dim,odom_chi2,wall_edges,wall_dim,wall_chi2,"
+        "other_edges,other_dim,other_chi2\n");
+    }
   }
 
   ~CsvLogger()
@@ -82,6 +93,7 @@ public:
     if (detection_file_) { fclose(detection_file_); }
     if (merge_file_) { fclose(merge_file_); }
     if (fixed_file_) { fclose(fixed_file_); }
+    if (health_file_) { fclose(health_file_); }
   }
 
   const std::string & outputDir() const {return output_dir_;}
@@ -188,7 +200,23 @@ public:
       map_pos.x(), map_pos.y(), map_pos.z());
   }
 
+  // Groups of the row are after the optimization.
+  void logHealth(
+    int main_nodes, const dps_slam::GraphChi2 & before, const dps_slam::GraphChi2 & after)
+  {
+    if (!health_file_) { return; }
+    fprintf(health_file_,
+      "%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%d,%d,%.6g,%d,%d,%.6g,%d,%d,%.6g\n",
+      health_counter_++, main_nodes, after.total.edges, after.total.dim,
+      before.total.chi2, after.total.chi2, before.total.perDim(), after.total.perDim(),
+      after.odometry.edges, after.odometry.dim, after.odometry.chi2,
+      after.wall.edges, after.wall.dim, after.wall.chi2,
+      after.other.edges, after.other.dim, after.other.chi2);
+  }
+
 private:
+  FILE * health_file_ = nullptr;
+  int health_counter_ = 0;
   FILE * odom_file_ = nullptr;
   FILE * keyframe_file_ = nullptr;
   FILE * detection_file_ = nullptr;
