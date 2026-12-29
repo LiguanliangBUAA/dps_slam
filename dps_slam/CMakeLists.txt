@@ -188,6 +188,29 @@ if(BUILD_TESTING)
                           ${G2O_TYPES_SLAM3D_ADDONS}
                           ${FMT_LIBRARIES})
   endif()
+
+  # Synthetic-graph tests: the real optimizer (src/ minus the ROS node) driven by tests/synthetic_world.hpp.
+  ament_add_gtest(${PROJECT_NAME}_synthetic_test
+    tests/test_synthetic_world.cpp
+    src/optimizer_g2o.cpp
+    src/graph_g2o.cpp
+    src/g2o_edge_types.cpp
+    src/conversions.cpp
+    src/debug_utils.cpp)
+  target_include_directories(${PROJECT_NAME}_synthetic_test PRIVATE tests)
+  ament_target_dependencies(${PROJECT_NAME}_synthetic_test ${PROJECT_DEPENDENCIES})
+  target_link_libraries(${PROJECT_NAME}_synthetic_test
+                        glog::glog
+                        ${G2O_TYPES_DATA}
+                        ${G2O_CORE_LIBRARY}
+                        ${G2O_STUFF_LIBRARY}
+                        ${G2O_SOLVER_PCG}
+                        ${G2O_SOLVER_CHOLMOD}
+                        ${G2O_SOLVER_CSPARSE}
+                        ${G2O_SOLVER_CSPARSE_EXTENSION}
+                        ${G2O_TYPES_SLAM3D}
+                        ${G2O_TYPES_SLAM3D_ADDONS}
+                        ${FMT_LIBRARIES})
 endif()
 
 ament_package()
