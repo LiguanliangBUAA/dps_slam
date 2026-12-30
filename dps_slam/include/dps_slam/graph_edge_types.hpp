@@ -62,6 +62,7 @@
 class GraphEdge
 {
 public:
+  virtual ~GraphEdge() = default;
   virtual g2o::HyperGraph::Edge * getEdge()                              = 0;
   virtual visualization_msgs::msg::Marker getVizMarker(const bool _main) = 0;
   virtual Eigen::Vector4d getVizMarkerColor(const bool _main)            = 0;

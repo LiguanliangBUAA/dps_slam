@@ -97,6 +97,13 @@ struct OptimizerG2OParameters
   double gate_reject_chi2 = 18.4;
   // A wall rejected this many times in a row is split into a new node (<= 0: never).
   int gate_split_after = 3;
+  // A split node with no second edge this many keyframes on is taken out (<= 0: kept).
+  int gate_split_confirm_keyframes = 10;
+  // A3.4: a wall edge over outlier_chi2 after outlier_streak optimizations in a row is
+  // switched off and the graph optimized again (main graph only).
+  bool outlier_removal_enable = false;
+  double outlier_chi2 = 16.3;
+  int outlier_streak = 3;
   // Std (deg) of a prior keeping every wall (plane) landmark vertical; <= 0 disables it.
   double wall_vertical_prior_std_deg = 0.0;
   double wall_manhattan_prior_std_deg = 0.0;
@@ -115,7 +122,10 @@ public:
   ~OptimizerG2O() {}
   void setCsvLogger(CsvLogger * logger) { csv_logger_ = logger; }
   // Wall edges the gate has seen so far.
-  struct GateCounts {int tested = 0, scaled = 0, rejected = 0, untested = 0, split = 0;};
+  struct GateCounts
+  {
+    int tested = 0, scaled = 0, rejected = 0, untested = 0, split = 0, pruned = 0, outliers = 0;
+  };
   const GateCounts & gateCounts() const {return gate_counts_;}
   std::shared_ptr<GraphG2O> main_graph;
   std::shared_ptr<GraphG2O> temp_graph;
@@ -204,6 +214,7 @@ private:
   double odom_drift_covariance_floor_ = 1e-6;
   bool plane_merge_covariance_transform_ = true;
   dps_slam::GateConfig gate_;
+  dps_slam::OutlierConfig outliers_;
   GateCounts gate_counts_;
   double marginals_ms_ = 0.0;  // of the last merge, for its keyframe's health row
   size_t odom_without_drift_ = 0;  // drift_full: odometry that came without a P_drift

@@ -118,6 +118,7 @@ public:
   // the innovation of a new edge, against the marginals cacheMarginals() keeps, scales the
   // edge's information down or leaves the edge out (consistency_gate.hpp).
   void setGate(const dps_slam::GateConfig & _gate) {gate_ = _gate;}
+  void setOutlierRemoval(const dps_slam::OutlierConfig & _outliers) {outliers_ = _outliers;}
   // Before merging the walls _ids into the graph, after addNewKeyframe(): the marginal
   // covariances of the keyframe the last optimizeGraph() ended at and of every node of these
   // walls (split ones too), with the keyframe-plane cross blocks, in one computeMarginals() of
@@ -127,6 +128,10 @@ public:
   // The gated edges since the last call, and how many could not be gated (no marginal).
   std::vector<dps_slam::GateRecord> takeGateRecords();
   int takeGateUntested();
+  // Split nodes taken out since the last call (gate_.split_confirm_keyframes).
+  int takeGatePruned();
+  // Wall edges switched off since the last call (A3.4).
+  std::vector<dps_slam::OutlierRecord> takeOutlierRecords();
   std::shared_ptr<g2o::SparseOptimizer> graph_;  // g2o graph
 
   std::unordered_map<std::string, GraphNode *> obj_id2node_;
@@ -155,6 +160,11 @@ private:
   // An observation of a wall the graph has: to the node of it that fits best, scaled, or left
   // out; split off into a new node after gate_.split_after rejections in a row.
   void addGatedWallObservation(ObjectDetection * _detection);
+  // Take out the split nodes that never got a second edge (gate_.split_confirm_keyframes).
+  void pruneSplitNodes();
+  // A3.4, after an optimization: count the wall edges over outliers_.chi2, switch off those
+  // over it outliers_.streak times in a row. true: some were.
+  bool switchOffOutliers();
   // false: no marginal of the node, or no prediction of last_odom_node_.
   bool predictWall(GraphNode * _node, GraphEdge * _edge, dps_slam::WallInnovation & _w);
   struct PlaneMarginal
@@ -178,6 +188,18 @@ private:
   std::unordered_map<std::string, std::vector<std::string>> wall_keys_;
   std::unordered_map<std::string, std::string> wall_active_;
   std::unordered_map<std::string, int> reject_streak_;
+  std::unordered_map<std::string, int> wall_splits_;  // split nodes made so far: names them
+  struct SplitNode
+  {
+    std::string id;
+    int keyframe = 0;  // odom_keyframes_.size() when it was made
+    GraphEdge * first_edge = nullptr;
+  };
+  std::unordered_map<std::string, SplitNode> unconfirmed_splits_;  // by key, until a 2nd edge
+  int gate_pruned_ = 0;
+  dps_slam::OutlierConfig outliers_;
+  std::unordered_map<const g2o::OptimizableGraph::Edge *, int> outlier_streak_;
+  std::vector<dps_slam::OutlierRecord> outlier_records_;
 };
 
 #endif  // AS2_SLAM__GRAPH_G2O_HPP_

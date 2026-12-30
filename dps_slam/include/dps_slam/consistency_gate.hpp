@@ -89,6 +89,27 @@ struct GateConfig
   // next rejected one starts a new node (id/1, id/2, ...) and later observations go to the node
   // that fits them best. <= 0: never split.
   int split_after = 3;
+  // A split node still on the one edge it started from this many keyframes later is taken out
+  // of the graph: one observation of it adds nothing but clutter. <= 0: kept.
+  int split_confirm_keyframes = 10;
+};
+
+// A3.4: after each optimization, a wall edge whose chi2 is over chi2 that many optimizations in
+// a row is switched off (level 1), and the graph optimized again.
+struct OutlierConfig
+{
+  bool enable = false;
+  double chi2 = 16.3;  // chi2(3, 0.999)
+  int streak = 3;
+};
+
+struct OutlierRecord
+{
+  int keyframe = 0;  // the keyframe the graph had when the edge was switched off
+  int edge_keyframe = 0;  // the keyframe the edge hangs on
+  std::string node;
+  double chi2 = 0.0;
+  Eigen::Vector3d error = Eigen::Vector3d::Zero();
 };
 
 // One gated wall edge, for slam_gate.csv.

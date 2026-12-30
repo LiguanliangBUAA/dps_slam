@@ -143,6 +143,7 @@ inline GraphChi2 graphChi2(g2o::OptimizableGraph & _graph)
     });
   GraphChi2 out;
   for (auto * edge : edges) {
+    if (edge->level() != 0) {continue;}  // switched off (A3.4): not optimized
     edge->computeError();
     const double chi2 = edge->chi2();
     const int dim = edge->dimension();

@@ -53,6 +53,12 @@ public:
     fixed_file_ = fopen((output_dir + "/slam_fixed_objects.csv").c_str(), "w");
     health_file_ = fopen((output_dir + "/slam_health.csv").c_str(), "w");
     gate_file_ = fopen((output_dir + "/slam_gate.csv").c_str(), "w");
+    outlier_file_ = fopen((output_dir + "/slam_outliers.csv").c_str(), "w");
+    if (outlier_file_) {
+      // One row per wall edge switched off (A3.4): when, the keyframe it hangs on, its node,
+      // its chi2 and error.
+      fprintf(outlier_file_, "keyframe,edge_keyframe,node,chi2,e_az_deg,e_el_deg,e_d_cm\n");
+    }
     if (gate_file_) {
       // One row per gated wall edge: d2 over azimuth and distance, the scale of its
       // information (1: as is), the innovation and its standard deviations; the node it was
@@ -98,7 +104,8 @@ public:
         "other_edges,other_dim,other_chi2,"
         "wall_az_chi2,wall_el_chi2,wall_d_chi2,wall_az_rms_deg,wall_el_rms_deg,wall_d_rms_cm,"
         "wall_edge_chi2_p50,wall_edge_chi2_p90,wall_edge_chi2_max,wall_worst10_share,"
-        "marginals_ms,gate_tested,gate_scaled,gate_rejected,gate_untested,gate_split\n");
+        "marginals_ms,gate_tested,gate_scaled,gate_rejected,gate_untested,gate_split,"
+        "gate_pruned,outliers_off\n");
     }
   }
 
@@ -111,6 +118,7 @@ public:
     if (fixed_file_) { fclose(fixed_file_); }
     if (health_file_) { fclose(health_file_); }
     if (gate_file_) { fclose(gate_file_); }
+    if (outlier_file_) { fclose(outlier_file_); }
   }
 
   const std::string & outputDir() const {return output_dir_;}
@@ -221,7 +229,7 @@ public:
   void logHealth(
     int main_nodes, const dps_slam::GraphChi2 & before, const dps_slam::GraphChi2 & after,
     double marginals_ms = 0.0, const std::vector<dps_slam::GateRecord> & gated = {},
-    int untested = 0)
+    int untested = 0, int pruned = 0, int outliers = 0)
   {
     if (!health_file_) { return; }
     int scaled = 0, rejected = 0, split = 0;
@@ -232,7 +240,7 @@ public:
     }
     fprintf(health_file_,
       "%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%d,%d,%.6g,%d,%d,%.6g,%d,%d,%.6g,"
-      "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4g,%d,%d,%d,%d,%d\n",
+      "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4g,%d,%d,%d,%d,%d,%d,%d\n",
       health_counter_++, main_nodes, after.total.edges, after.total.dim,
       before.total.chi2, after.total.chi2, before.total.perDim(), after.total.perDim(),
       after.odometry.edges, after.odometry.dim, after.odometry.chi2,
@@ -242,7 +250,8 @@ public:
       after.wall_parts.rms(0) * 180.0 / M_PI, after.wall_parts.rms(1) * 180.0 / M_PI,
       after.wall_parts.rms(2) * 100.0, after.wall_parts.quantile(0.5), after.wall_parts.quantile(0.9),
       after.wall_parts.quantile(1.0), after.wall_parts.worstShare(0.1),
-      marginals_ms, static_cast<int>(gated.size()), scaled, rejected, untested, split);
+      marginals_ms, static_cast<int>(gated.size()), scaled, rejected, untested, split, pruned,
+      outliers);
   }
 
   void logGate(const std::vector<dps_slam::GateRecord> & gated)
@@ -259,9 +268,22 @@ public:
     fflush(gate_file_);
   }
 
+  void logOutliers(const std::vector<dps_slam::OutlierRecord> & outliers)
+  {
+    if (!outlier_file_ || outliers.empty()) { return; }
+    const double deg = 180.0 / M_PI;
+    for (const auto & o : outliers) {
+      fprintf(outlier_file_, "%d,%d,%s,%.6g,%.6g,%.6g,%.6g\n",
+        o.keyframe, o.edge_keyframe, o.node.c_str(), o.chi2,
+        o.error(0) * deg, o.error(1) * deg, o.error(2) * 100.0);
+    }
+    fflush(outlier_file_);
+  }
+
 private:
   FILE * health_file_ = nullptr;
   FILE * gate_file_ = nullptr;
+  FILE * outlier_file_ = nullptr;
   int health_counter_ = 0;
   FILE * odom_file_ = nullptr;
   FILE * keyframe_file_ = nullptr;

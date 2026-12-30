@@ -47,6 +47,7 @@
 
 #include <g2o/core/parameter.h>
 #include <g2o/types/slam3d/parameter_se3_offset.h>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -173,6 +174,7 @@ bool GraphG2O::optimizeGraph()
   plane_marginals_.clear();
   marginal_keyframe_ = nullptr;
   optimized_keyframe_ = nullptr;
+  if (gate_.enable) {pruneSplitNodes();}
   const int num_iterations = 100;
   // INFO_GRAPH("--- optimizing graph ---");
   INFO_GRAPH("nodes: " << graph_->vertices().size() << "   edges: " << graph_->edges().size());
@@ -194,6 +196,12 @@ bool GraphG2O::optimizeGraph()
   }
   // std::cout << "Start optimization" << std::endl;
   graph_->optimize(num_iterations);
+  if (outliers_.enable && switchOffOutliers()) {
+    // Without them: the estimate, and the Hessian the gate's marginals come from.
+    graph_->initializeOptimization();
+    graph_->computeActiveErrors();
+    graph_->optimize(num_iterations);
+  }
   // int iterations = graph_->optimize(num_iterations);
   // FLAG_GRAPH("Optimization done");
   // std::cout << "iterations: " << iterations << " / " << num_iterations << std::endl;
@@ -527,6 +535,7 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
       e->setInformation(e->information() * c.g.scale);
     }
     extendPlaneBoundary(c.node, _detection);
+    unconfirmed_splits_.erase(c.key);  // a second edge: it stays
     added = c.edge;
     addEdge(*added);
     reject_streak_[id] = 0;
@@ -535,13 +544,16 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     // Every node of the wall has rejected it split_after times in a row: these observations
     // are of something else (a wall struct_slam matched to the wrong one, or a first estimate
     // that was off). Start a node of their own; the old one keeps its edges.
-    const std::string key = id + "/" + std::to_string(keys.size());
+    const std::string key = id + "/" + std::to_string(++wall_splits_[id]);
     GraphNode * node = _detection->createNode();
     addNode(*node);
     obj_id2node_[key] = node;
     addPlanePriors(dynamic_cast<GraphNodePlane *>(node));
     GraphEdge * edge = _detection->createEdge(last_odom_node_, node);
     if (edge) {addEdge(*edge);}
+    if (gate_.split_confirm_keyframes > 0) {
+      unconfirmed_splits_[key] = SplitNode{id, static_cast<int>(odom_keyframes_.size()), edge};
+    }
     keys.push_back(key);
     WARN_GRAPH(
       "Wall " << id << " rejected " << reject_streak_[id] << " times in a row: split into " <<
@@ -557,6 +569,78 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     delete c.edge;
   }
   if (reported) {gate_records_.push_back(r);}
+}
+
+void GraphG2O::pruneSplitNodes()
+{
+  if (gate_.split_confirm_keyframes <= 0) {return;}
+  const int now = static_cast<int>(odom_keyframes_.size());
+  for (auto it = unconfirmed_splits_.begin(); it != unconfirmed_splits_.end(); ) {
+    if (now - it->second.keyframe < gate_.split_confirm_keyframes) {
+      ++it;
+      continue;
+    }
+    const std::string key = it->first;
+    const SplitNode split = it->second;
+    it = unconfirmed_splits_.erase(it);
+    const auto node = obj_id2node_.find(key);
+    if (node == obj_id2node_.end()) {continue;}
+    auto * plane = dynamic_cast<GraphNodePlane *>(node->second);
+    if (!plane) {continue;}
+    g2o::VertexPlane * vertex = plane->getVertexPlane();
+    for (auto * e : vertex->edges()) {
+      outlier_streak_.erase(static_cast<g2o::OptimizableGraph::Edge *>(e));
+    }
+    graph_edges_.erase(
+      std::remove(graph_edges_.begin(), graph_edges_.end(), split.first_edge), graph_edges_.end());
+    graph_nodes_.erase(
+      std::remove(graph_nodes_.begin(), graph_nodes_.end(), node->second), graph_nodes_.end());
+    graph_->removeVertex(vertex);  // with its edge and priors: g2o deletes them
+    delete split.first_edge;
+    delete plane;
+    obj_id2node_.erase(node);
+    std::vector<std::string> & keys = wall_keys_[split.id];
+    keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end());
+    if (wall_active_[split.id] == key) {wall_active_[split.id] = keys.back();}
+    ++gate_pruned_;
+    INFO_GRAPH("Split wall " << key << " still on one edge after " <<
+      gate_.split_confirm_keyframes << " keyframes: taken out");
+  }
+}
+
+bool GraphG2O::switchOffOutliers()
+{
+  bool any = false;
+  for (auto * hyper_edge : graph_->edges()) {
+    auto * wall = dynamic_cast<g2o_custom::EdgeSE3Plane3D *>(hyper_edge);
+    if (!wall || wall->level() != 0) {continue;}
+    wall->computeError();
+    const double chi2 = wall->chi2();  // of its information: no robust kernel
+    if (chi2 <= outliers_.chi2) {
+      outlier_streak_.erase(wall);
+      continue;
+    }
+    if (++outlier_streak_[wall] < outliers_.streak) {continue;}
+    outlier_streak_.erase(wall);
+    wall->setLevel(1);
+    any = true;
+    dps_slam::OutlierRecord r;
+    r.keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
+    r.edge_keyframe = -1;
+    for (size_t i = 0; i < odom_keyframes_.size(); ++i) {
+      if (odom_keyframes_[i]->getVertexSE3() == wall->vertex(0)) {
+        r.edge_keyframe = static_cast<int>(i);
+      }
+    }
+    for (const auto & object : obj_id2node_) {
+      auto * plane = dynamic_cast<GraphNodePlane *>(object.second);
+      if (plane && plane->getVertexPlane() == wall->vertex(1)) {r.node = object.first;}
+    }
+    r.chi2 = chi2;
+    r.error = wall->error();
+    outlier_records_.push_back(r);
+  }
+  return any;
 }
 
 bool GraphG2O::predictWall(GraphNode * _node, GraphEdge * _edge, dps_slam::WallInnovation & _w)
@@ -642,6 +726,20 @@ std::vector<dps_slam::GateRecord> GraphG2O::takeGateRecords()
 {
   std::vector<dps_slam::GateRecord> out;
   out.swap(gate_records_);
+  return out;
+}
+
+int GraphG2O::takeGatePruned()
+{
+  const int n = gate_pruned_;
+  gate_pruned_ = 0;
+  return n;
+}
+
+std::vector<dps_slam::OutlierRecord> GraphG2O::takeOutlierRecords()
+{
+  std::vector<dps_slam::OutlierRecord> out;
+  out.swap(outlier_records_);
   return out;
 }
 

@@ -64,6 +64,7 @@ inline Eigen::Vector4d tempGraphVizColor() {return {0.0, 0.8, 1.0, 0.5};}
 class GraphNode
 {
 public:
+  virtual ~GraphNode() = default;
   virtual g2o::HyperGraph::Vertex * getVertex()            = 0;
   virtual visualization_msgs::msg::Marker getVizMarker(const bool _main)   = 0;
   virtual Eigen::Vector4d getVizMarkerColor(const bool _main)              = 0;

@@ -2,6 +2,8 @@
 // a run is bit-for-bit repeatable (the bar plan.md sets for synthetic tests).
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <set>
 
 #include <iostream>
 #include <vector>
@@ -293,10 +295,164 @@ TEST(SyntheticWorld, GateSplitsAWallRejectedThreeTimesInARow)
   EXPECT_NEAR(w1->getPlane().distance(), 4.5, 0.01);
 }
 
+// A split wall seen just the once: taken out split_confirm_keyframes later, and the next split of
+// the same wall gets a name of its own.
+TEST(SyntheticWorld, GatePrunesASplitWallSeenOnce)
+{
+  GraphG2O graph("prune");
+  graph.initGraph();
+  dps_slam::GateConfig gate;
+  gate.enable = true;
+  gate.split_after = 3;
+  gate.split_confirm_keyframes = 3;
+  graph.setGate(gate);
+  synth::Cov6 c = synth::Cov6::Zero();
+  c.diagonal() << 4e-4, 4e-4, 1e-4, 1e-5, 1e-5, 4e-4;
+  const Eigen::Matrix3d R = Eigen::Vector3d(1e-4, 1e-4, 4e-4).asDiagonal();
+  const g2o::Plane3D world(Eigen::Vector4d(1.0, 0.0, 0.0, -4.0));
+  auto observe = [&](const synth::Pose & from, double offset) {
+      OdometryInfo info;
+      info.map_ref = from;
+      g2o::Plane3D body = from.inverse() * world;
+      body.oplus(Eigen::Vector3d(0.0, 0.0, offset));
+      auto * det = new ObjectDetectionPlane("w", body, R, false);
+      det->prepareMeasurements(info);
+      graph.addNewObjectDetection(det);
+    };
+  synth::Pose kf = synth::pose(1.0, 0.0, 0.0, 0.0);
+  graph.addNewKeyframe(kf, kf, c);
+  observe(kf, 0.0);
+  ASSERT_TRUE(graph.optimizeGraph());
+  const synth::Pose step = synth::pose(0.2, 0.0, 0.0, 0.0);
+  const std::vector<double> offsets = {0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5};
+  std::vector<dps_slam::GateRecord> seen;
+  int split_vertex = -1;
+  int pruned = 0;
+  for (double offset : offsets) {
+    kf = kf * step;
+    graph.addNewKeyframe(kf, step, c);
+    ASSERT_GE(graph.cacheMarginals({"w"}), 0.0);
+    observe(kf, offset);
+    const auto records = graph.takeGateRecords();
+    ASSERT_EQ(records.size(), 1u);
+    seen.push_back(records[0]);
+    if (records[0].node == "w/1" && records[0].split) {
+      split_vertex = graph.getObjectNodes().at("w/1")->getVertex()->id();
+    }
+    ASSERT_TRUE(graph.optimizeGraph());
+    pruned += graph.takeGatePruned();
+  }
+  EXPECT_TRUE(seen[2].split);
+  EXPECT_EQ(seen[2].node, "w/1");
+  for (int i = 3; i < 7; ++i) {
+    EXPECT_FALSE(seen[i].rejected) << i;
+    EXPECT_EQ(seen[i].node, "w") << i;
+  }
+  EXPECT_TRUE(seen[9].split);
+  EXPECT_EQ(seen[9].node, "w/2");
+  EXPECT_EQ(pruned, 1);
+  const auto nodes = graph.getObjectNodes();
+  EXPECT_EQ(nodes.count("w/1"), 0u);
+  EXPECT_EQ(nodes.count("w/2"), 1u);
+  ASSERT_GE(split_vertex, 0);
+  EXPECT_EQ(graph.graph_->vertex(split_vertex), nullptr);
+  // Its edge's wrapper went too: every one left wraps a distinct edge of the graph (a stale one
+  // would wrap a deleted edge, or one a later edge took the memory of).
+  std::set<g2o::HyperGraph::Edge *> wrapped;
+  for (auto * e : graph.getEdges()) {
+    EXPECT_EQ(graph.graph_->edges().count(e->getEdge()), 1u);
+    EXPECT_TRUE(wrapped.insert(e->getEdge()).second);
+  }
+  for (auto * e : graph.graph_->edges()) {
+    for (auto * v : e->vertices()) {EXPECT_NE(v->id(), split_vertex);}
+  }
+}
+
+// A3.4: one wall observation 30 cm off, which nothing gates (gate off). Over outlier_chi2 after
+// the optimization it is added in and the next one, it is switched off at the third, and the
+// keyframe it hangs on goes back to the truth.
+TEST(SyntheticWorld, OutlierEdgeSwitchedOffAtTheThirdOptimization)
+{
+  GraphG2O graph("outliers");
+  graph.initGraph();
+  dps_slam::OutlierConfig outliers;
+  outliers.enable = true;
+  graph.setOutlierRemoval(outliers);
+  synth::Cov6 c = synth::Cov6::Zero();
+  c.diagonal() << 4e-4, 4e-4, 1e-4, 1e-5, 1e-5, 4e-4;
+  const Eigen::Matrix3d R = Eigen::Vector3d(1e-4, 1e-4, 4e-4).asDiagonal();
+  const std::vector<std::pair<std::string, g2o::Plane3D>> walls = {
+    {"w", g2o::Plane3D(Eigen::Vector4d(1.0, 0.0, 0.0, -4.0))},
+    {"v", g2o::Plane3D(Eigen::Vector4d(0.0, 1.0, 0.0, -3.0))}};
+  auto observe = [&](const synth::Pose & from, double offset) {
+      OdometryInfo info;
+      info.map_ref = from;
+      for (const auto & w : walls) {
+        g2o::Plane3D body = from.inverse() * w.second;
+        if (w.first == "w") {body.oplus(Eigen::Vector3d(0.0, 0.0, offset));}
+        auto * det = new ObjectDetectionPlane(w.first, body, R, false);
+        det->prepareMeasurements(info);
+        graph.addNewObjectDetection(det);
+      }
+    };
+  synth::Pose kf = synth::pose(1.0, 0.0, 0.0, 0.0);
+  graph.addNewKeyframe(kf, kf, c);
+  observe(kf, 0.0);
+  ASSERT_TRUE(graph.optimizeGraph());
+  const synth::Pose step = synth::pose(0.2, 0.0, 0.0, 0.0);
+  g2o_custom::EdgeSE3Plane3D * outlier = nullptr;
+  synth::Pose outlier_truth;
+  std::vector<int> levels;
+  double shift_before = 0.0;
+  auto off_truth = [&]() {
+      const auto * v = static_cast<g2o::VertexSE3 *>(outlier->vertex(0));
+      return (v->estimate().translation() - outlier_truth.translation()).norm();
+    };
+  for (int k = 0; k < 6; ++k) {
+    kf = kf * step;
+    graph.addNewKeyframe(kf, step, c);
+    observe(kf, k == 1 ? 0.3 : 0.0);
+    if (k == 1) {
+      // The "w" edge: added before "v"'s, the second last.
+      const auto edges = graph.getEdges();
+      outlier = dynamic_cast<g2o_custom::EdgeSE3Plane3D *>(edges[edges.size() - 2]->getEdge());
+      outlier_truth = kf;
+    }
+    ASSERT_TRUE(graph.optimizeGraph());
+    if (outlier) {
+      levels.push_back(outlier->level());
+      if (levels.size() == 1u) {
+        shift_before = off_truth();
+      }
+    }
+  }
+  ASSERT_NE(outlier, nullptr);
+  ASSERT_EQ(levels.size(), 5u);
+  EXPECT_EQ(levels[0], 0);
+  EXPECT_EQ(levels[1], 0);
+  EXPECT_EQ(levels[2], 1);
+  EXPECT_EQ(levels[4], 1);
+  const auto records = graph.takeOutlierRecords();
+  ASSERT_EQ(records.size(), 1u);
+  EXPECT_EQ(records[0].node, "w");
+  EXPECT_GT(records[0].chi2, outliers.chi2);
+  const double shift_after = off_truth();
+  EXPECT_GT(shift_before, 0.01);
+  EXPECT_LT(shift_after, 1e-3);
+  int off = 0;
+  for (auto * e : graph.graph_->edges()) {
+    off += static_cast<g2o::OptimizableGraph::Edge *>(e)->level() != 0 ? 1 : 0;
+  }
+  EXPECT_EQ(off, 1);
+  std::cout << "outlier keyframe off the truth: " << shift_before << " m, then " << shift_after
+            << " m; edge chi2 " << records[0].chi2 << std::endl;
+}
+
 // One wall seen 50 cm off for 3 m of the loop: with the gate its merged edges are rejected, then
-// split off into a node of their own, and the trajectory keeps the truth. The offset starts and ends at keyframes here; a temp graph that
-// saw the wall both ways would average the two in the temp graph, which is not gated, and its
-// edge would pass a few cm off (k in [60, 66) does that: the error only drops from 1.6 to 1.3 cm).
+// split off into a node of their own, and the trajectory keeps the truth. The offset starts and
+// ends at keyframes here; a temp graph that saw the wall both ways would average the two in the
+// temp graph, which is not gated, and its edge would pass a few cm off (k in [60, 66) does that:
+// the error only drops from 1.6 to 1.3 cm).
 TEST(SyntheticWorld, GateRejectsAWallOffBy50cm)
 {
   auto run_with = [](bool gate_on, OptimizerG2O::GateCounts & counts) {

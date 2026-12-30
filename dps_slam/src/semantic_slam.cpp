@@ -1192,6 +1192,12 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
   this->get_parameter_or("gate_chi2_wall", optimizer_params.gate_chi2_wall, 9.21);
   this->get_parameter_or("gate_reject_chi2", optimizer_params.gate_reject_chi2, 18.4);
   this->get_parameter_or("gate_split_after", optimizer_params.gate_split_after, 3);
+  this->get_parameter_or(
+    "gate_split_confirm_keyframes", optimizer_params.gate_split_confirm_keyframes, 10);
+  this->get_parameter_or(
+    "outlier_removal_enable", optimizer_params.outlier_removal_enable, false);
+  this->get_parameter_or("outlier_chi2", optimizer_params.outlier_chi2, 16.3);
+  this->get_parameter_or("outlier_streak", optimizer_params.outlier_streak, 3);
   if (this->has_parameter("wall_vertical_prior_std_deg")) {
     optimizer_params.wall_vertical_prior_std_deg =
       this->get_parameter("wall_vertical_prior_std_deg").as_double();

@@ -447,7 +447,11 @@ bool OptimizerG2O::handleNewOdom(
     marginals_ms_ = 0.0;
     const std::vector<dps_slam::GateRecord> gated = main_graph->takeGateRecords();
     const int untested = main_graph->takeGateUntested();
+    const int pruned = main_graph->takeGatePruned();
+    const std::vector<dps_slam::OutlierRecord> outliers = main_graph->takeOutlierRecords();
     gate_counts_.untested += untested;
+    gate_counts_.pruned += pruned;
+    gate_counts_.outliers += static_cast<int>(outliers.size());
     for (const auto & g : gated) {
       ++gate_counts_.tested;
       gate_counts_.rejected += g.rejected ? 1 : 0;
@@ -470,8 +474,10 @@ bool OptimizerG2O::handleNewOdom(
         map_odom_tranform_, optimized, corrected);
       csv_logger_->logHealth(
         static_cast<int>(main_graph->graph_->vertices().size()),
-        health_before, dps_slam::graphChi2(*main_graph->graph_), gate_ms, gated, untested);
+        health_before, dps_slam::graphChi2(*main_graph->graph_), gate_ms, gated, untested,
+        pruned, static_cast<int>(outliers.size()));
       csv_logger_->logGate(gated);
+      csv_logger_->logOutliers(outliers);
     }
   }
 
@@ -601,6 +607,11 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   gate_.accept = _params.gate_chi2_wall;
   gate_.reject = _params.gate_reject_chi2;
   gate_.split_after = _params.gate_split_after;
+  gate_.split_confirm_keyframes = _params.gate_split_confirm_keyframes;
+  outliers_.enable = _params.outlier_removal_enable;
+  outliers_.chi2 = _params.outlier_chi2;
+  outliers_.streak = _params.outlier_streak;
+  main_graph->setOutlierRemoval(outliers_);
   main_graph->setGate(gate_);  // never the temp graph's raw observations
   restrict_map_odom_correction_to_xy_yaw_ = _params.restrict_map_odom_correction_to_xy_yaw;
   level_keyframes_to_odometry_ = _params.level_keyframes_to_odometry;
@@ -638,7 +649,10 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     odom_drift_covariance_floor_ << ", plane_merge_covariance_transform: " <<
     plane_merge_covariance_transform_);
   PARAM("gate_enable: " << gate_.enable << ", gate_chi2_wall: " << gate_.accept <<
-    ", gate_reject_chi2: " << gate_.reject << ", gate_split_after: " << gate_.split_after);
+    ", gate_reject_chi2: " << gate_.reject << ", gate_split_after: " << gate_.split_after <<
+    ", gate_split_confirm_keyframes: " << gate_.split_confirm_keyframes);
+  PARAM("outlier_removal_enable: " << outliers_.enable << ", outlier_chi2: " << outliers_.chi2 <<
+    ", outlier_streak: " << outliers_.streak);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));
