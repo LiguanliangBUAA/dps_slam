@@ -375,8 +375,10 @@ bool OptimizerG2O::handleNewOdom(
             // Carry the observed extent along: without it the main-graph plane has no
             // boundary and is drawn as a 2x2 m slab at its closest point to the map origin,
             // i.e. a wall far away from where it was seen.
-            object_detection = new ObjectDetectionPlane(
+            auto * plane_detection = new ObjectDetectionPlane(
               object.first, plane, cov_matrix, true, plane_node->getBoundary());
+            plane_detection->setTransformCovariance(plane_merge_covariance_transform_);
+            object_detection = plane_detection;
           }
 
           if (!object_detection) { continue; }
@@ -575,6 +577,7 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
       OdomCovarianceMode::DiagDiff : OdomCovarianceMode::Message;
   }
   odom_drift_covariance_floor_ = _params.odom_drift_covariance_floor;
+  plane_merge_covariance_transform_ = _params.plane_merge_covariance_transform;
   restrict_map_odom_correction_to_xy_yaw_ = _params.restrict_map_odom_correction_to_xy_yaw;
   level_keyframes_to_odometry_ = _params.level_keyframes_to_odometry;
   throttle_detections_ = _params.throttle_detections;
@@ -608,7 +611,8 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   PARAM(PRINT_VAR(calculate_odom_covariance_));
   PARAM("odom_covariance_mode: " << static_cast<int>(odom_covariance_mode_) <<
     " (0 message, 1 diag_diff, 2 drift_full), odom_drift_covariance_floor: " <<
-    odom_drift_covariance_floor_);
+    odom_drift_covariance_floor_ << ", plane_merge_covariance_transform: " <<
+    plane_merge_covariance_transform_);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));

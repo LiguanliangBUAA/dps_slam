@@ -32,8 +32,12 @@
 #define DPS_SLAM__GRAPH_HEALTH_HPP_
 
 #include <algorithm>
+#include <cmath>
+#include <functional>
 #include <limits>
 #include <vector>
+
+#include <Eigen/Core>
 
 #include <g2o/core/optimizable_graph.h>
 #include <g2o/types/slam3d/edge_se3.h>
@@ -63,12 +67,60 @@ struct Chi2Group
   }
 };
 
+// The wall edges' chi2 by error component (azimuth, elevation, distance): e^T W e split as
+// sum_i e_i (W e)_i, whose parts add up to the chi2 (W e_i^2 each with a diagonal W); the raw
+// errors' squares; and each edge's chi2, to tell many edges a little off from a few far off.
+struct WallBreakdown
+{
+  Eigen::Vector3d chi2 = Eigen::Vector3d::Zero();
+  Eigen::Vector3d error_sq = Eigen::Vector3d::Zero();  // rad^2, rad^2, m^2
+  std::vector<double> edge_chi2;
+
+  void add(const Eigen::Vector3d & _error, const Eigen::Matrix3d & _information)
+  {
+    const Eigen::Vector3d weighted = _information * _error;
+    chi2 += _error.cwiseProduct(weighted);
+    error_sq += _error.cwiseAbs2();
+    edge_chi2.push_back(_error.dot(weighted));
+  }
+
+  // RMS of component i over the edges
+  double rms(int _i) const
+  {
+    return edge_chi2.empty() ? std::numeric_limits<double>::quiet_NaN() :
+           std::sqrt(error_sq(_i) / edge_chi2.size());
+  }
+
+  // The edges' chi2 at quantile q (nearest rank)
+  double quantile(double _q) const
+  {
+    if (edge_chi2.empty()) {return std::numeric_limits<double>::quiet_NaN();}
+    std::vector<double> v = edge_chi2;
+    const size_t k = std::min(v.size() - 1, static_cast<size_t>(_q * (v.size() - 1) + 0.5));
+    std::nth_element(v.begin(), v.begin() + k, v.end());
+    return v[k];
+  }
+
+  // Share of the wall chi2 in its worst _fraction of edges
+  double worstShare(double _fraction) const
+  {
+    if (edge_chi2.empty()) {return std::numeric_limits<double>::quiet_NaN();}
+    std::vector<double> v = edge_chi2;
+    std::sort(v.begin(), v.end(), std::greater<double>());
+    const size_t n = std::max<size_t>(1, static_cast<size_t>(_fraction * v.size() + 0.5));
+    double worst = 0.0, all = 0.0;
+    for (size_t i = 0; i < v.size(); ++i) {all += v[i]; if (i < n) {worst += v[i];}}
+    return all > 0.0 ? worst / all : std::numeric_limits<double>::quiet_NaN();
+  }
+};
+
 struct GraphChi2
 {
   Chi2Group total;
   Chi2Group odometry;  // g2o::EdgeSE3 (keyframe to keyframe)
   Chi2Group wall;      // g2o_custom::EdgeSE3Plane3D (keyframe to plane)
   Chi2Group other;     // priors and every other landmark edge
+  WallBreakdown wall_parts;
 };
 
 // Recomputes every edge's error from the current vertex estimates before reading its chi2.
@@ -97,8 +149,9 @@ inline GraphChi2 graphChi2(g2o::OptimizableGraph & _graph)
     out.total.add(chi2, dim);
     if (dynamic_cast<g2o::EdgeSE3 *>(edge)) {
       out.odometry.add(chi2, dim);
-    } else if (dynamic_cast<g2o_custom::EdgeSE3Plane3D *>(edge)) {
+    } else if (auto * wall = dynamic_cast<g2o_custom::EdgeSE3Plane3D *>(edge)) {
       out.wall.add(chi2, dim);
+      out.wall_parts.add(wall->error(), wall->information());
     } else {
       out.other.add(chi2, dim);
     }

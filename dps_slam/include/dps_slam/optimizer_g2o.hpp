@@ -85,6 +85,9 @@ struct OptimizerG2OParameters
   std::string odom_covariance_mode = "";
   // drift_full: lower bound of the edge covariance's eigenvalues (m^2 / rad^2).
   double odom_drift_covariance_floor = 1e-6;
+  // Main-graph wall edges from the temp graph: the covariance moved into the keyframe frame
+  // of the edge's error (planeEdgeCovariance) instead of the plane's map-frame marginal.
+  bool plane_merge_covariance_transform = false;
   // Std (deg) of a prior keeping every wall (plane) landmark vertical; <= 0 disables it.
   double wall_vertical_prior_std_deg = 0.0;
   double wall_manhattan_prior_std_deg = 0.0;
@@ -187,6 +190,7 @@ private:
   enum class OdomCovarianceMode {Message, DiagDiff, DriftFull};
   OdomCovarianceMode odom_covariance_mode_ = OdomCovarianceMode::Message;
   double odom_drift_covariance_floor_ = 1e-6;
+  bool plane_merge_covariance_transform_ = false;
   size_t odom_without_drift_ = 0;  // drift_full: odometry that came without a P_drift
   double wall_vertical_prior_std_rad_ = 0.0;
   double wall_manhattan_prior_std_rad_ = 0.0;

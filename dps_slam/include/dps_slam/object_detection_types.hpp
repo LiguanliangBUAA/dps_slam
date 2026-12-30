@@ -46,6 +46,7 @@
 #include <string>
 #include <vector>
 #include "dps_slam/graph_node_types.hpp"
+#include "dps_slam/plane_cov.hpp"
 #include "dps_slam/graph_edge_types.hpp"
 #include "utils/conversions.hpp"
 #include "utils/general_utils.hpp"
@@ -352,11 +353,21 @@ public:
   : ObjectDetectionBase(_id, _covariance, _detections_are_absolute),
     measured_plane_(_plane), measured_boundary_(_boundary) {}
 
+  // Absolute detections (a temp-graph plane merged into the main graph): give the edge the
+  // covariance of its error in the keyframe frame (planeEdgeCovariance), not the plane's
+  // map-frame one. The node created from the detection keeps the map-frame covariance.
+  void setTransformCovariance(bool _transform) {transform_covariance_ = _transform;}
+
   bool prepareMeasurements(const OdometryInfo & _detection_odometry) override
   {
     Eigen::Isometry3d node_transform;
     if (detections_are_absolute_) {
       edge_measurement_ = _detection_odometry.map_ref.inverse() * measured_plane_;
+      if (transform_covariance_) {
+        information_matrix_ = dps_slam::planeEdgeCovariance(
+          measured_plane_, _detection_odometry.map_ref.inverse(),
+          Eigen::Matrix3d(covariance_matrix_)).inverse();
+      }
       node_estimation_ = measured_plane_;
       node_transform = Eigen::Isometry3d::Identity();
     } else {
@@ -397,6 +408,7 @@ public:
 
 protected:
   g2o::Plane3D measured_plane_;
+  bool transform_covariance_ = false;
   g2o::Plane3D node_estimation_;
   g2o::Plane3D edge_measurement_;
   std::vector<Eigen::Vector3d> measured_boundary_;

@@ -95,6 +95,35 @@ TEST(GraphHealth, FollowsTheCurrentEstimate)
   EXPECT_NEAR(c.wall.chi2, 9.0, 1e-9);
 }
 
+// The breakdown: the wall is 0.3 m off in distance only, information 100 there: all its chi2 is
+// the distance part, the raw error 30 cm.
+TEST(GraphHealth, WallChi2ByComponent)
+{
+  Fixture f;
+  Eigen::Isometry3d pb = Eigen::Isometry3d::Identity();
+  pb.translation().x() = 0.9;
+  static_cast<g2o::VertexSE3 *>(f.graph.vertex(1))->setEstimate(pb);
+  const dps_slam::GraphChi2 c = dps_slam::graphChi2(f.graph);
+  EXPECT_NEAR(c.wall_parts.chi2.sum(), c.wall.chi2, 1e-9);
+  EXPECT_NEAR(c.wall_parts.chi2(2), 9.0, 1e-9);
+  EXPECT_NEAR(c.wall_parts.chi2(0), 0.0, 1e-12);
+  EXPECT_NEAR(c.wall_parts.rms(2), 0.3, 1e-9);
+  EXPECT_NEAR(c.wall_parts.quantile(1.0), 9.0, 1e-9);
+  EXPECT_NEAR(c.wall_parts.worstShare(0.1), 1.0, 1e-12);
+}
+
+// With correlated information the parts still add up to the edge's chi2.
+TEST(GraphHealth, WallPartsAddUpWithCorrelation)
+{
+  dps_slam::WallBreakdown w;
+  Eigen::Matrix3d info;
+  info << 4.0, 0.0, -1.5, 0.0, 1.0, 0.0, -1.5, 0.0, 2.0;
+  const Eigen::Vector3d e(0.3, -0.1, 0.5);
+  w.add(e, info);
+  EXPECT_NEAR(w.chi2.sum(), e.dot(info * e), 1e-12);
+  EXPECT_NEAR(w.edge_chi2[0], e.dot(info * e), 1e-12);
+}
+
 TEST(GraphHealth, EmptyGroupHasNoRatio)
 {
   dps_slam::Chi2Group g;

@@ -82,7 +82,9 @@ public:
       fprintf(health_file_,
         "keyframe,main_nodes,main_edges,dim,chi2_before,chi2_after,chi2_per_dim_before,"
         "chi2_per_dim_after,odom_edges,odom_dim,odom_chi2,wall_edges,wall_dim,wall_chi2,"
-        "other_edges,other_dim,other_chi2\n");
+        "other_edges,other_dim,other_chi2,"
+        "wall_az_chi2,wall_el_chi2,wall_d_chi2,wall_az_rms_deg,wall_el_rms_deg,wall_d_rms_cm,"
+        "wall_edge_chi2_p50,wall_edge_chi2_p90,wall_edge_chi2_max,wall_worst10_share\n");
     }
   }
 
@@ -206,12 +208,17 @@ public:
   {
     if (!health_file_) { return; }
     fprintf(health_file_,
-      "%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%d,%d,%.6g,%d,%d,%.6g,%d,%d,%.6g\n",
+      "%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%d,%d,%.6g,%d,%d,%.6g,%d,%d,%.6g,"
+      "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g\n",
       health_counter_++, main_nodes, after.total.edges, after.total.dim,
       before.total.chi2, after.total.chi2, before.total.perDim(), after.total.perDim(),
       after.odometry.edges, after.odometry.dim, after.odometry.chi2,
       after.wall.edges, after.wall.dim, after.wall.chi2,
-      after.other.edges, after.other.dim, after.other.chi2);
+      after.other.edges, after.other.dim, after.other.chi2,
+      after.wall_parts.chi2(0), after.wall_parts.chi2(1), after.wall_parts.chi2(2),
+      after.wall_parts.rms(0) * 180.0 / M_PI, after.wall_parts.rms(1) * 180.0 / M_PI,
+      after.wall_parts.rms(2) * 100.0, after.wall_parts.quantile(0.5), after.wall_parts.quantile(0.9),
+      after.wall_parts.quantile(1.0), after.wall_parts.worstShare(0.1));
   }
 
 private:
