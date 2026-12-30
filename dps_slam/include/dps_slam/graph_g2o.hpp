@@ -49,6 +49,7 @@
 #include <vector>
 #include <unordered_map>
 
+#include "dps_slam/consistency_gate.hpp"
 #include "dps_slam/graph_edge_types.hpp"
 #include "dps_slam/graph_node_types.hpp"
 #include "dps_slam/object_detection_types.hpp"
@@ -113,6 +114,17 @@ public:
   // (g2o_custom::EdgePlaneVertical); <= 0 disables it.
   void setWallVerticalPriorStd(double _std_rad);
   void setWallManhattanPrior(double _std_rad, double _reference_yaw_rad, double _max_deviation_rad);
+  // A3 consistency gate of the wall edges to planes already in the graph (main graph only):
+  // the innovation of a new edge, against the marginals cacheMarginals() keeps, scales the
+  // edge's information down or leaves the edge out (consistency_gate.hpp).
+  void setGate(const dps_slam::GateConfig & _gate) {gate_ = _gate;}
+  // After optimizeGraph(): the marginal covariances of the last keyframe and of every plane,
+  // with the keyframe-plane cross blocks, in one computeMarginals(). The time it took (ms),
+  // < 0 if it failed (the next keyframe's edges then go in ungated).
+  double cacheMarginals();
+  // The gated edges since the last call, and how many could not be gated (no marginal).
+  std::vector<dps_slam::GateRecord> takeGateRecords();
+  int takeGateUntested();
   std::shared_ptr<g2o::SparseOptimizer> graph_;  // g2o graph
 
   std::unordered_map<std::string, GraphNode *> obj_id2node_;
@@ -135,6 +147,24 @@ private:
   double wall_manhattan_prior_std_rad_ = 0.0;
   double wall_manhattan_reference_yaw_rad_ = 0.0;
   double wall_manhattan_max_deviation_rad_ = 0.0;
+
+  // false: leave the edge out. May scale its information.
+  bool gateWallEdge(const std::string & _id, GraphNode * _node, GraphEdge * _edge);
+  struct PlaneMarginal
+  {
+    Eigen::Matrix3d cov;
+    Eigen::Matrix<double, 6, 3> cross;  // with marginal_keyframe_
+  };
+  dps_slam::GateConfig gate_;
+  std::unordered_map<const g2o::VertexPlane *, PlaneMarginal> plane_marginals_;
+  OdomNode * marginal_keyframe_ = nullptr;
+  Eigen::Matrix<double, 6, 6> keyframe_marginal_ = Eigen::Matrix<double, 6, 6>::Zero();
+  // The last keyframe's odometry edge: from, measurement, covariance in the edge's error.
+  OdomNode * increment_from_ = nullptr;
+  Eigen::Isometry3d increment_ = Eigen::Isometry3d::Identity();
+  Eigen::Matrix<double, 6, 6> increment_cov_ = Eigen::Matrix<double, 6, 6>::Zero();
+  std::vector<dps_slam::GateRecord> gate_records_;
+  int gate_untested_ = 0;
 };
 
 #endif  // AS2_SLAM__GRAPH_G2O_HPP_

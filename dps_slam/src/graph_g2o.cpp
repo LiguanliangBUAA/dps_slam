@@ -52,6 +52,8 @@
 #include <vector>
 #include <unordered_map>
 #include <iostream>
+#include <chrono>
+#include <utility>
 
 #include "dps_slam/graph_edge_types.hpp"
 #include "dps_slam/graph_node_types.hpp"
@@ -350,6 +352,14 @@ void GraphG2O::addNewKeyframe(
     graph_->addEdge(gravity);
   }
 
+  // The covariance of EdgeSE3's error: the rotation's is the quaternion vector part, half
+  // the angle (se3InformationFromCovariance()).
+  increment_from_ = last_odom_node_;
+  increment_ = _relative_pose;
+  increment_cov_ = _relative_covariance;
+  increment_cov_.bottomRows<3>() *= 0.5;
+  increment_cov_.rightCols<3>() *= 0.5;
+
   last_odom_node_ = odom_node;
   odom_keyframes_.push_back(odom_node);
   odom_keyframe_raw_poses_.push_back(_absolute_pose);
@@ -364,6 +374,7 @@ void GraphG2O::addNewObjectDetection(
   GraphNode * object_node;
   // Get object node from list
   object_node = obj_id2node_[_object_detection->getId()];
+  const bool known = object_node != nullptr;
   if (!object_node) {
     object_node = _object_detection->createNode();
     addNode(*object_node);
@@ -421,7 +432,117 @@ void GraphG2O::addNewObjectDetection(
     ERROR_GRAPH("Object edge is null");
     return;
   }
+  if (gate_.enable && known &&
+    !gateWallEdge(_object_detection->getId(), object_node, object_edge))
+  {
+    delete object_edge->getEdge();  // never added: the graph does not own it
+    delete object_edge;
+    return;
+  }
   addEdge(*object_edge);
+}
+
+bool GraphG2O::gateWallEdge(const std::string & _id, GraphNode * _node, GraphEdge * _edge)
+{
+  auto * plane = dynamic_cast<GraphNodePlane *>(_node);
+  auto * wall = dynamic_cast<GraphEdgeSE3Plane *>(_edge);
+  if (!plane || !wall) {return true;}
+  auto it = plane_marginals_.find(plane->getVertexPlane());
+  // The edge hangs on last_odom_node_: its pose is predicted from marginal_keyframe_'s, by the
+  // odometry edge in between if there is one.
+  Eigen::Isometry3d increment = Eigen::Isometry3d::Identity();
+  Eigen::Matrix<double, 6, 6> increment_cov = Eigen::Matrix<double, 6, 6>::Zero();
+  bool predicted = marginal_keyframe_ != nullptr && last_odom_node_ == marginal_keyframe_;
+  if (marginal_keyframe_ != nullptr && last_odom_node_ != marginal_keyframe_ &&
+    increment_from_ == marginal_keyframe_)
+  {
+    increment = increment_;
+    increment_cov = increment_cov_;
+    predicted = true;
+  }
+  if (it == plane_marginals_.end() || !predicted) {
+    ++gate_untested_;
+    return true;
+  }
+  auto * e = wall->getEdgeSE3Plane();
+  Eigen::Matrix<double, 9, 9> joint;
+  joint.topLeftCorner<6, 6>() = keyframe_marginal_;
+  joint.topRightCorner<6, 3>() = it->second.cross;
+  joint.bottomLeftCorner<3, 6>() = it->second.cross.transpose();
+  joint.bottomRightCorner<3, 3>() = it->second.cov;
+  const Eigen::Matrix3d R = e->information().inverse();
+  const dps_slam::WallInnovation w = dps_slam::wallInnovation(
+    marginal_keyframe_->getVertexSE3()->estimate(), increment, increment_cov,
+    plane->getVertexPlane()->estimate(), joint, e->measurement(), R);
+  const dps_slam::GateDecision g = dps_slam::gateScale(w.d2, gate_.accept, gate_.reject);
+  dps_slam::GateRecord r;
+  r.id = _id;
+  r.keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
+  r.d2 = w.d2;
+  r.scale = g.scale;
+  r.rejected = g.reject;
+  r.error = w.error;
+  r.S_diag = w.S.diagonal();
+  gate_records_.push_back(r);
+  if (g.reject) {return false;}
+  if (g.scale < 1.0) {e->setInformation(e->information() * g.scale);}
+  return true;
+}
+
+double GraphG2O::cacheMarginals()
+{
+  const auto start = std::chrono::steady_clock::now();
+  plane_marginals_.clear();
+  keyframe_marginal_.setZero();
+  marginal_keyframe_ = last_odom_node_;
+  if (last_odom_node_ == nullptr) {return -1.0;}
+  // A fixed vertex has no Hessian block: its marginal is zero.
+  const int k = last_odom_node_->getVertexSE3()->hessianIndex();
+  std::vector<std::pair<int, int>> blocks;
+  std::vector<std::pair<const g2o::VertexPlane *, int>> planes;
+  if (k >= 0) {blocks.emplace_back(k, k);}
+  for (const auto & object : obj_id2node_) {
+    auto * plane = dynamic_cast<GraphNodePlane *>(object.second);
+    if (!plane) {continue;}
+    const int p = plane->getVertexPlane()->hessianIndex();
+    if (p < 0) {continue;}
+    planes.emplace_back(plane->getVertexPlane(), p);
+    blocks.emplace_back(p, p);
+    if (k >= 0) {blocks.emplace_back(std::min(k, p), std::max(k, p));}
+  }
+  if (planes.empty()) {return 0.0;}
+  g2o::SparseBlockMatrix<Eigen::MatrixXd> spinv;
+  if (!graph_->computeMarginals(spinv, blocks)) {
+    WARN_GRAPH("computeMarginals failed: the next wall edges go in ungated");
+    marginal_keyframe_ = nullptr;
+    return -1.0;
+  }
+  if (k >= 0 && spinv.block(k, k)) {keyframe_marginal_ = *spinv.block(k, k);}
+  for (const auto & plane : planes) {
+    const int p = plane.second;
+    if (!spinv.block(p, p)) {continue;}
+    PlaneMarginal m;
+    m.cov = *spinv.block(p, p);
+    m.cross.setZero();
+    if (k >= 0 && k < p && spinv.block(k, p)) {m.cross = *spinv.block(k, p);}
+    if (k >= 0 && k > p && spinv.block(p, k)) {m.cross = spinv.block(p, k)->transpose();}
+    plane_marginals_[plane.first] = m;
+  }
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+std::vector<dps_slam::GateRecord> GraphG2O::takeGateRecords()
+{
+  std::vector<dps_slam::GateRecord> out;
+  out.swap(gate_records_);
+  return out;
+}
+
+int GraphG2O::takeGateUntested()
+{
+  const int n = gate_untested_;
+  gate_untested_ = 0;
+  return n;
 }
 
 Eigen::MatrixXd GraphG2O::computeNodeCovariance(GraphNode * _node)

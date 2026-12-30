@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <iostream>
 #include <vector>
 
 #include <g2o/types/slam3d/edge_se3.h>
@@ -138,6 +139,106 @@ size_t checkDriftEdges(
     ++checked;
   }
   return checked;
+}
+
+// The marginals the gate reads, on a wall seen once from keyframe 1: predicted from keyframe 1
+// again, the observation's covariance is R (the plane follows the keyframe), so S = 2 R; it is
+// far more without the keyframe-plane cross block. From keyframe 2, the odometry edge adds its
+// own.
+TEST(SyntheticWorld, GateMarginalsKeepTheCrossBlock)
+{
+  GraphG2O graph("gate");
+  graph.initGraph();
+  dps_slam::GateConfig gate;
+  gate.enable = true;
+  graph.setGate(gate);
+  synth::Cov6 c = synth::Cov6::Zero();
+  c.diagonal() << 4e-4, 4e-4, 1e-4, 1e-5, 1e-5, 4e-4;
+  const synth::Pose kf1 = synth::pose(1.0, 0.0, 0.0, 0.1);
+  graph.addNewKeyframe(kf1, kf1, c);
+  const Eigen::Matrix3d R = Eigen::Vector3d(1e-4, 1e-4, 4e-4).asDiagonal();
+  const g2o::Plane3D world(Eigen::Vector4d(1.0, 0.0, 0.0, -4.0));
+  auto observe = [&](const synth::Pose & from, double offset) {
+      OdometryInfo info;
+      info.map_ref = from;
+      g2o::Plane3D body = from.inverse() * world;
+      body.oplus(Eigen::Vector3d(0.0, 0.0, offset));
+      auto * det = new ObjectDetectionPlane("w", body, R, false);
+      det->prepareMeasurements(info);
+      graph.addNewObjectDetection(det);
+    };
+  observe(kf1, 0.0);
+  ASSERT_TRUE(graph.optimizeGraph());
+  ASSERT_GE(graph.cacheMarginals(), 0.0);
+  const size_t edges = graph.graph_->edges().size();
+
+  observe(kf1, 0.5);
+  auto records = graph.takeGateRecords();
+  ASSERT_EQ(records.size(), 1u);
+  EXPECT_TRUE(records[0].rejected);
+  EXPECT_EQ(graph.graph_->edges().size(), edges);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_NEAR(records[0].S_diag(i), 2.0 * R(i, i), 0.01 * R(i, i)) << i;
+  }
+  EXPECT_NEAR(records[0].d2, 0.25 / (2.0 * R(2, 2)), 0.01 * 0.25 / (2.0 * R(2, 2)));
+
+  const synth::Pose inc2 = synth::pose(0.5, 0.2, 0.0, 0.3);
+  graph.addNewKeyframe(kf1 * inc2, inc2, c);
+  ASSERT_TRUE(graph.optimizeGraph());
+  ASSERT_GE(graph.cacheMarginals(), 0.0);
+  observe(kf1 * inc2, 0.0);
+  records = graph.takeGateRecords();
+  ASSERT_EQ(records.size(), 1u);
+  EXPECT_FALSE(records[0].rejected);
+  EXPECT_LT(records[0].d2, 1e-6);
+  synth::Cov6 c_mqt = c;
+  c_mqt.bottomRows<3>() *= 0.5;
+  c_mqt.rightCols<3>() *= 0.5;
+  const auto expected = dps_slam::wallInnovation(
+    kf1, inc2, c_mqt, world, Eigen::Matrix<double, 9, 9>::Zero(), (kf1 * inc2).inverse() * world,
+    R);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_NEAR(records[0].S_diag(i), expected.S(i, i) + R(i, i), 0.01 * expected.S(i, i)) << i;
+  }
+  EXPECT_EQ(graph.takeGateUntested(), 0);
+}
+
+// One wall seen 50 cm off for 3 m of the loop: with the gate its merged edges are rejected and
+// the trajectory keeps the truth. The offset starts and ends at keyframes here; a temp graph that
+// saw the wall both ways would average the two in the temp graph, which is not gated, and its
+// edge would pass a few cm off (k in [60, 66) does that: the error only drops from 1.6 to 1.3 cm).
+TEST(SyntheticWorld, GateRejectsAWallOffBy50cm)
+{
+  auto run_with = [](bool gate_on, OptimizerG2O::GateCounts & counts) {
+      OptimizerG2OParameters p = synth::realParameters();
+      p.gate_enable = gate_on;
+      synth::Run run(p);
+      for (size_t k = 0; k < kTruth.size(); ++k) {
+        run.odometry(kTruth[k]);
+        std::vector<std::pair<std::string, g2o::Plane3D>> seen;
+        for (const auto & w : kRoom) {
+          g2o::Plane3D body = kTruth[k].inverse() * w.plane;
+          if (std::abs(body.distance()) > 8.0) {continue;}
+          if (w.id == "wall_x1" && k >= 60 && k < 90) {body.oplus(Eigen::Vector3d(0, 0, 0.5));}
+          seen.emplace_back(w.id, body);
+        }
+        run.detections(seen);
+      }
+      counts = run.optimizer().gateCounts();
+      const Matched kf = matchKeyframes(run, kTruth, kTruth);
+      return maxPositionError(kf.slam, kf.truth);
+    };
+  OptimizerG2O::GateCounts off, on;
+  const double error_off = run_with(false, off);
+  const double error_on = run_with(true, on);
+  EXPECT_EQ(off.tested, 0);
+  EXPECT_GT(on.tested, 50);
+  EXPECT_GE(on.rejected, 4);
+  EXPECT_GT(error_off, 0.01);
+  EXPECT_LT(error_on, 0.1 * error_off);
+  std::cout << "max position error: gate off " << error_off << " m, on " << error_on << " m;"
+            << " gated " << on.tested << ", scaled " << on.scaled << ", rejected " << on.rejected
+            << ", untested " << on.untested << std::endl;
 }
 
 TEST(SyntheticWorld, DriftFullOdometryEdges)

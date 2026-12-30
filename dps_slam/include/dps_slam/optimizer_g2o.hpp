@@ -89,6 +89,12 @@ struct OptimizerG2OParameters
   // of the edge's error (planeEdgeCovariance) instead of the plane's map-frame marginal.
   // Off reproduces the edges before the fix.
   bool plane_merge_covariance_transform = true;
+  // A3 consistency gate of the main graph's wall edges (consistency_gate.hpp): d2 over
+  // azimuth and distance up to gate_chi2_wall goes in as is, past it scaled down, past
+  // gate_reject_chi2 (<= 0: never) left out.
+  bool gate_enable = false;
+  double gate_chi2_wall = 9.21;
+  double gate_reject_chi2 = 18.4;
   // Std (deg) of a prior keeping every wall (plane) landmark vertical; <= 0 disables it.
   double wall_vertical_prior_std_deg = 0.0;
   double wall_manhattan_prior_std_deg = 0.0;
@@ -106,6 +112,9 @@ public:
   OptimizerG2O();
   ~OptimizerG2O() {}
   void setCsvLogger(CsvLogger * logger) { csv_logger_ = logger; }
+  // Wall edges the gate has seen so far.
+  struct GateCounts {int tested = 0, scaled = 0, rejected = 0, untested = 0;};
+  const GateCounts & gateCounts() const {return gate_counts_;}
   std::shared_ptr<GraphG2O> main_graph;
   std::shared_ptr<GraphG2O> temp_graph;
   std::mutex graph_mutex_;
@@ -192,6 +201,8 @@ private:
   OdomCovarianceMode odom_covariance_mode_ = OdomCovarianceMode::Message;
   double odom_drift_covariance_floor_ = 1e-6;
   bool plane_merge_covariance_transform_ = true;
+  dps_slam::GateConfig gate_;
+  GateCounts gate_counts_;
   size_t odom_without_drift_ = 0;  // drift_full: odometry that came without a P_drift
   double wall_vertical_prior_std_rad_ = 0.0;
   double wall_manhattan_prior_std_rad_ = 0.0;

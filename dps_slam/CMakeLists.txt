@@ -178,6 +178,7 @@ if(BUILD_TESTING)
     tests/test_odom_cov.cpp
     tests/test_line_cov.cpp
     tests/test_plane_cov.cpp
+    tests/test_consistency_gate.cpp
     src/g2o_edge_types.cpp)
 
   if(TEST_SOURCE_CPP_FILES)

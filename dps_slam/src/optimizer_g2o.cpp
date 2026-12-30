@@ -436,6 +436,15 @@ bool OptimizerG2O::handleNewOdom(
     auto opt_end = std::chrono::steady_clock::now();
     double chi2_after = main_graph->graph_->chi2();
     double opt_ms = std::chrono::duration<double, std::milli>(opt_end - opt_start).count();
+    const double gate_ms = gate_.enable ? main_graph->cacheMarginals() : 0.0;
+    const std::vector<dps_slam::GateRecord> gated = main_graph->takeGateRecords();
+    const int untested = main_graph->takeGateUntested();
+    gate_counts_.untested += untested;
+    for (const auto & g : gated) {
+      ++gate_counts_.tested;
+      gate_counts_.rejected += g.rejected ? 1 : 0;
+      gate_counts_.scaled += (!g.rejected && g.scale < 1.0) ? 1 : 0;
+    }
 
     if (generate_odom_map_transform_) {
       updateOdomMapTransformLocked();
@@ -452,7 +461,8 @@ bool OptimizerG2O::handleNewOdom(
         map_odom_tranform_, optimized, corrected);
       csv_logger_->logHealth(
         static_cast<int>(main_graph->graph_->vertices().size()),
-        health_before, dps_slam::graphChi2(*main_graph->graph_));
+        health_before, dps_slam::graphChi2(*main_graph->graph_), gate_ms, gated, untested);
+      csv_logger_->logGate(gated);
     }
   }
 
@@ -578,6 +588,10 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   }
   odom_drift_covariance_floor_ = _params.odom_drift_covariance_floor;
   plane_merge_covariance_transform_ = _params.plane_merge_covariance_transform;
+  gate_.enable = _params.gate_enable;
+  gate_.accept = _params.gate_chi2_wall;
+  gate_.reject = _params.gate_reject_chi2;
+  main_graph->setGate(gate_);  // never the temp graph's raw observations
   restrict_map_odom_correction_to_xy_yaw_ = _params.restrict_map_odom_correction_to_xy_yaw;
   level_keyframes_to_odometry_ = _params.level_keyframes_to_odometry;
   throttle_detections_ = _params.throttle_detections;
@@ -613,6 +627,8 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     " (0 message, 1 diag_diff, 2 drift_full), odom_drift_covariance_floor: " <<
     odom_drift_covariance_floor_ << ", plane_merge_covariance_transform: " <<
     plane_merge_covariance_transform_);
+  PARAM("gate_enable: " << gate_.enable << ", gate_chi2_wall: " << gate_.accept <<
+    ", gate_reject_chi2: " << gate_.reject);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));

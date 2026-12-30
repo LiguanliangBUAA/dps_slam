@@ -1188,6 +1188,9 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     "odom_drift_covariance_floor", optimizer_params.odom_drift_covariance_floor, 1e-6);
   this->get_parameter_or(
     "plane_merge_covariance_transform", optimizer_params.plane_merge_covariance_transform, true);
+  this->get_parameter_or("gate_enable", optimizer_params.gate_enable, false);
+  this->get_parameter_or("gate_chi2_wall", optimizer_params.gate_chi2_wall, 9.21);
+  this->get_parameter_or("gate_reject_chi2", optimizer_params.gate_reject_chi2, 18.4);
   if (this->has_parameter("wall_vertical_prior_std_deg")) {
     optimizer_params.wall_vertical_prior_std_deg =
       this->get_parameter("wall_vertical_prior_std_deg").as_double();
