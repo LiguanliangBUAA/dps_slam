@@ -85,12 +85,18 @@ struct GateConfig
   bool enable = false;
   double accept = 9.21;  // chi2(2, 0.99)
   double reject = 18.4;  // twice that; <= 0: never reject
+  // A wall whose observations every node of it rejects this many times in a row is split: the
+  // next rejected one starts a new node (id/1, id/2, ...) and later observations go to the node
+  // that fits them best. <= 0: never split.
+  int split_after = 3;
 };
 
 // One gated wall edge, for slam_gate.csv.
 struct GateRecord
 {
   std::string id;
+  std::string node;  // the node it was tested against (id, or id/n of a split wall)
+  bool split = false;  // rejected, and it started node
   int keyframe = 0;
   double d2 = 0.0;
   double scale = 1.0;

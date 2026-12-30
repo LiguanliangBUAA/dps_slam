@@ -169,6 +169,10 @@ bool GraphG2O::optimizeGraph()
   }
 
   DEBUG_START_TIMER
+  // The gate's marginals belong to the last optimization: drop them before this one.
+  plane_marginals_.clear();
+  marginal_keyframe_ = nullptr;
+  optimized_keyframe_ = nullptr;
   const int num_iterations = 100;
   // INFO_GRAPH("--- optimizing graph ---");
   INFO_GRAPH("nodes: " << graph_->vertices().size() << "   edges: " << graph_->edges().size());
@@ -200,6 +204,7 @@ bool GraphG2O::optimizeGraph()
     ERROR_GRAPH("GRAPH RETURNED A NAN AFTER OPTIMIZATION");
     return false;
   }
+  optimized_keyframe_ = last_odom_node_;
   DEBUG_LOG_DURATION_GRAPH
   return true;
 }
@@ -381,43 +386,12 @@ void GraphG2O::addNewObjectDetection(
 
     obj_id2node_[_object_detection->getId()] = object_node;
     FLAG_GRAPH("Added new object ID: " << _object_detection->getId());
-
-    auto * new_plane = dynamic_cast<GraphNodePlane *>(object_node);
-    if (new_plane && wall_vertical_prior_std_rad_ > 0.0) {
-      // Keep the wall vertical. Added straight to the g2o graph (no GraphEdge wrapper, so
-      // it is not drawn) and with no robust kernel: it is a hard fact, not an observation.
-      auto * vertical = new g2o_custom::EdgePlaneVertical();
-      vertical->setId(n_edges_++);
-      vertical->setVertex(0, new_plane->getVertexPlane());
-      Eigen::Matrix<double, 1, 1> information;
-      information(0, 0) = 1.0 / (wall_vertical_prior_std_rad_ * wall_vertical_prior_std_rad_);
-      vertical->setInformation(information);
-      graph_->addEdge(vertical);
-    }
-    // Keep the wall on the building axes, unless it was first seen too far from them.
-    if (new_plane && wall_manhattan_prior_std_rad_ > 0.0 &&
-      std::abs(
-        g2o_custom::EdgePlaneManhattan::deviation(
-          new_plane->getPlane().normal(), wall_manhattan_reference_yaw_rad_)) <
-      wall_manhattan_max_deviation_rad_)
-    {
-      auto * manhattan = new g2o_custom::EdgePlaneManhattan();
-      manhattan->setId(n_edges_++);
-      manhattan->setVertex(0, new_plane->getVertexPlane());
-      manhattan->setMeasurement(wall_manhattan_reference_yaw_rad_);
-      Eigen::Matrix<double, 1, 1> information;
-      information(0, 0) = 1.0 / (wall_manhattan_prior_std_rad_ * wall_manhattan_prior_std_rad_);
-      manhattan->setInformation(information);
-      graph_->addEdge(manhattan);
-    }
-  } else {
+    addPlanePriors(dynamic_cast<GraphNodePlane *>(object_node));
+  } else if (!gate_.enable) {
     // Already known: grow a plane's drawn extent with this observation's, so it covers
-    // everything seen of it rather than only its first sighting.
-    auto * plane_node = dynamic_cast<GraphNodePlane *>(object_node);
-    auto * plane_detection = dynamic_cast<ObjectDetectionPlane *>(_object_detection);
-    if (plane_node && plane_detection) {
-      plane_node->extendBoundary(plane_detection->getNodeBoundary());
-    }
+    // everything seen of it rather than only its first sighting. With the gate, the node the
+    // observation goes to grows (addGatedWallObservation()).
+    extendPlaneBoundary(object_node, _object_detection);
   }
   if (_object_detection == nullptr) {
     return;
@@ -427,42 +401,179 @@ void GraphG2O::addNewObjectDetection(
     ERROR_GRAPH("Last odom node is null, skipping edge creation");
     return;
   }
+  if (gate_.enable && known && dynamic_cast<GraphNodePlane *>(object_node)) {
+    addGatedWallObservation(_object_detection);
+    return;
+  }
   GraphEdge * object_edge = _object_detection->createEdge(last_odom_node_, object_node);
   if (object_edge == nullptr) {
     ERROR_GRAPH("Object edge is null");
     return;
   }
-  if (gate_.enable && known &&
-    !gateWallEdge(_object_detection->getId(), object_node, object_edge))
-  {
-    delete object_edge->getEdge();  // never added: the graph does not own it
-    delete object_edge;
-    return;
-  }
   addEdge(*object_edge);
 }
 
-bool GraphG2O::gateWallEdge(const std::string & _id, GraphNode * _node, GraphEdge * _edge)
+void GraphG2O::addPlanePriors(GraphNodePlane * _plane)
+{
+  if (!_plane) {return;}
+  if (wall_vertical_prior_std_rad_ > 0.0) {
+    // Keep the wall vertical. Added straight to the g2o graph (no GraphEdge wrapper, so
+    // it is not drawn) and with no robust kernel: it is a hard fact, not an observation.
+    auto * vertical = new g2o_custom::EdgePlaneVertical();
+    vertical->setId(n_edges_++);
+    vertical->setVertex(0, _plane->getVertexPlane());
+    Eigen::Matrix<double, 1, 1> information;
+    information(0, 0) = 1.0 / (wall_vertical_prior_std_rad_ * wall_vertical_prior_std_rad_);
+    vertical->setInformation(information);
+    graph_->addEdge(vertical);
+  }
+  // Keep the wall on the building axes, unless it was first seen too far from them.
+  if (wall_manhattan_prior_std_rad_ > 0.0 &&
+    std::abs(
+      g2o_custom::EdgePlaneManhattan::deviation(
+        _plane->getPlane().normal(), wall_manhattan_reference_yaw_rad_)) <
+    wall_manhattan_max_deviation_rad_)
+  {
+    auto * manhattan = new g2o_custom::EdgePlaneManhattan();
+    manhattan->setId(n_edges_++);
+    manhattan->setVertex(0, _plane->getVertexPlane());
+    manhattan->setMeasurement(wall_manhattan_reference_yaw_rad_);
+    Eigen::Matrix<double, 1, 1> information;
+    information(0, 0) = 1.0 / (wall_manhattan_prior_std_rad_ * wall_manhattan_prior_std_rad_);
+    manhattan->setInformation(information);
+    graph_->addEdge(manhattan);
+  }
+}
+
+void GraphG2O::extendPlaneBoundary(GraphNode * _node, ObjectDetection * _detection)
+{
+  auto * plane_node = dynamic_cast<GraphNodePlane *>(_node);
+  auto * plane_detection = dynamic_cast<ObjectDetectionPlane *>(_detection);
+  if (plane_node && plane_detection) {
+    plane_node->extendBoundary(plane_detection->getNodeBoundary());
+  }
+}
+
+void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
+{
+  const std::string id = _detection->getId();
+  std::vector<std::string> & keys = wall_keys_[id];
+  if (keys.empty()) {keys.push_back(id);}
+  struct Candidate
+  {
+    std::string key;
+    GraphNode * node = nullptr;
+    GraphEdge * edge = nullptr;
+    bool tested = false;
+    dps_slam::WallInnovation w;
+    dps_slam::GateDecision g;
+  };
+  std::vector<Candidate> candidates;
+  for (const auto & key : keys) {
+    auto node = obj_id2node_.find(key);
+    if (node == obj_id2node_.end() || !node->second) {continue;}
+    Candidate c;
+    c.key = key;
+    c.node = node->second;
+    c.edge = _detection->createEdge(last_odom_node_, c.node);
+    if (!c.edge) {continue;}
+    c.tested = predictWall(c.node, c.edge, c.w);
+    if (c.tested) {c.g = dps_slam::gateScale(c.w.d2, gate_.accept, gate_.reject);}
+    candidates.push_back(c);
+  }
+  if (candidates.empty()) {return;}
+
+  // The accepted node that fits best. If none is accepted but one could not be tested (no
+  // marginal yet), that one, the wall's current node first, ungated; else it is rejected.
+  int chosen = -1, closest = -1;
+  for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+    const Candidate & c = candidates[i];
+    if (!c.tested) {continue;}
+    if (closest < 0 || c.w.d2 < candidates[closest].w.d2) {closest = i;}
+    if (!c.g.reject && (chosen < 0 || c.w.d2 < candidates[chosen].w.d2)) {chosen = i;}
+  }
+  if (chosen < 0) {
+    const auto active = wall_active_.find(id);
+    for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+      if (candidates[i].tested) {continue;}
+      if (chosen < 0 || (active != wall_active_.end() && candidates[i].key == active->second)) {
+        chosen = i;
+      }
+    }
+  }
+
+  const Candidate * reported = nullptr;
+  if (chosen >= 0 && candidates[chosen].tested) {reported = &candidates[chosen];}
+  if (chosen < 0) {reported = &candidates[closest];}
+  dps_slam::GateRecord r;
+  if (reported) {
+    r.id = id;
+    r.node = reported->key;
+    r.keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
+    r.d2 = reported->w.d2;
+    r.scale = reported->g.scale;
+    r.rejected = chosen < 0;
+    r.error = reported->w.error;
+    r.S_diag = reported->w.S.diagonal();
+  }
+
+  GraphEdge * added = nullptr;
+  if (chosen >= 0) {
+    Candidate & c = candidates[chosen];
+    if (!c.tested) {
+      ++gate_untested_;
+    } else if (c.g.scale < 1.0) {
+      auto * e = dynamic_cast<GraphEdgeSE3Plane *>(c.edge)->getEdgeSE3Plane();
+      e->setInformation(e->information() * c.g.scale);
+    }
+    extendPlaneBoundary(c.node, _detection);
+    added = c.edge;
+    addEdge(*added);
+    reject_streak_[id] = 0;
+    wall_active_[id] = c.key;
+  } else if (gate_.split_after > 0 && ++reject_streak_[id] >= gate_.split_after) {
+    // Every node of the wall has rejected it split_after times in a row: these observations
+    // are of something else (a wall struct_slam matched to the wrong one, or a first estimate
+    // that was off). Start a node of their own; the old one keeps its edges.
+    const std::string key = id + "/" + std::to_string(keys.size());
+    GraphNode * node = _detection->createNode();
+    addNode(*node);
+    obj_id2node_[key] = node;
+    addPlanePriors(dynamic_cast<GraphNodePlane *>(node));
+    GraphEdge * edge = _detection->createEdge(last_odom_node_, node);
+    if (edge) {addEdge(*edge);}
+    keys.push_back(key);
+    WARN_GRAPH(
+      "Wall " << id << " rejected " << reject_streak_[id] << " times in a row: split into " <<
+        key);
+    reject_streak_[id] = 0;
+    wall_active_[id] = key;
+    r.split = true;
+    r.node = key;
+  }
+  for (auto & c : candidates) {
+    if (c.edge == added) {continue;}
+    delete c.edge->getEdge();  // never added: the graph does not own it
+    delete c.edge;
+  }
+  if (reported) {gate_records_.push_back(r);}
+}
+
+bool GraphG2O::predictWall(GraphNode * _node, GraphEdge * _edge, dps_slam::WallInnovation & _w)
 {
   auto * plane = dynamic_cast<GraphNodePlane *>(_node);
   auto * wall = dynamic_cast<GraphEdgeSE3Plane *>(_edge);
-  if (!plane || !wall) {return true;}
-  auto it = plane_marginals_.find(plane->getVertexPlane());
+  if (!plane || !wall || marginal_keyframe_ == nullptr) {return false;}
+  const auto it = plane_marginals_.find(plane->getVertexPlane());
+  if (it == plane_marginals_.end()) {return false;}
   // The edge hangs on last_odom_node_: its pose is predicted from marginal_keyframe_'s, by the
   // odometry edge in between if there is one.
   Eigen::Isometry3d increment = Eigen::Isometry3d::Identity();
   Eigen::Matrix<double, 6, 6> increment_cov = Eigen::Matrix<double, 6, 6>::Zero();
-  bool predicted = marginal_keyframe_ != nullptr && last_odom_node_ == marginal_keyframe_;
-  if (marginal_keyframe_ != nullptr && last_odom_node_ != marginal_keyframe_ &&
-    increment_from_ == marginal_keyframe_)
-  {
+  if (last_odom_node_ != marginal_keyframe_) {
+    if (increment_from_ != marginal_keyframe_) {return false;}
     increment = increment_;
     increment_cov = increment_cov_;
-    predicted = true;
-  }
-  if (it == plane_marginals_.end() || !predicted) {
-    ++gate_untested_;
-    return true;
   }
   auto * e = wall->getEdgeSE3Plane();
   Eigen::Matrix<double, 9, 9> joint;
@@ -471,44 +582,40 @@ bool GraphG2O::gateWallEdge(const std::string & _id, GraphNode * _node, GraphEdg
   joint.bottomLeftCorner<3, 6>() = it->second.cross.transpose();
   joint.bottomRightCorner<3, 3>() = it->second.cov;
   const Eigen::Matrix3d R = e->information().inverse();
-  const dps_slam::WallInnovation w = dps_slam::wallInnovation(
+  _w = dps_slam::wallInnovation(
     marginal_keyframe_->getVertexSE3()->estimate(), increment, increment_cov,
     plane->getVertexPlane()->estimate(), joint, e->measurement(), R);
-  const dps_slam::GateDecision g = dps_slam::gateScale(w.d2, gate_.accept, gate_.reject);
-  dps_slam::GateRecord r;
-  r.id = _id;
-  r.keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
-  r.d2 = w.d2;
-  r.scale = g.scale;
-  r.rejected = g.reject;
-  r.error = w.error;
-  r.S_diag = w.S.diagonal();
-  gate_records_.push_back(r);
-  if (g.reject) {return false;}
-  if (g.scale < 1.0) {e->setInformation(e->information() * g.scale);}
   return true;
 }
 
-double GraphG2O::cacheMarginals()
+double GraphG2O::cacheMarginals(const std::vector<std::string> & _ids)
 {
   const auto start = std::chrono::steady_clock::now();
   plane_marginals_.clear();
   keyframe_marginal_.setZero();
-  marginal_keyframe_ = last_odom_node_;
-  if (last_odom_node_ == nullptr) {return -1.0;}
-  // A fixed vertex has no Hessian block: its marginal is zero.
-  const int k = last_odom_node_->getVertexSE3()->hessianIndex();
+  marginal_keyframe_ = optimized_keyframe_;
+  if (marginal_keyframe_ == nullptr) {return -1.0;}
+  // Vertices added since the optimization have no Hessian block yet (index -1), nor has a
+  // fixed one: its marginal is zero.
+  const int k = marginal_keyframe_->getVertexSE3()->hessianIndex();
   std::vector<std::pair<int, int>> blocks;
   std::vector<std::pair<const g2o::VertexPlane *, int>> planes;
   if (k >= 0) {blocks.emplace_back(k, k);}
-  for (const auto & object : obj_id2node_) {
-    auto * plane = dynamic_cast<GraphNodePlane *>(object.second);
-    if (!plane) {continue;}
-    const int p = plane->getVertexPlane()->hessianIndex();
-    if (p < 0) {continue;}
-    planes.emplace_back(plane->getVertexPlane(), p);
-    blocks.emplace_back(p, p);
-    if (k >= 0) {blocks.emplace_back(std::min(k, p), std::max(k, p));}
+  for (const auto & id : _ids) {
+    const auto split = wall_keys_.find(id);
+    const std::vector<std::string> keys =
+      split == wall_keys_.end() ? std::vector<std::string>{id} : split->second;
+    for (const auto & key : keys) {
+      const auto node = obj_id2node_.find(key);
+      if (node == obj_id2node_.end()) {continue;}
+      auto * plane = dynamic_cast<GraphNodePlane *>(node->second);
+      if (!plane) {continue;}
+      const int p = plane->getVertexPlane()->hessianIndex();
+      if (p < 0) {continue;}
+      planes.emplace_back(plane->getVertexPlane(), p);
+      blocks.emplace_back(p, p);
+      if (k >= 0) {blocks.emplace_back(std::min(k, p), std::max(k, p));}
+    }
   }
   if (planes.empty()) {return 0.0;}
   g2o::SparseBlockMatrix<Eigen::MatrixXd> spinv;

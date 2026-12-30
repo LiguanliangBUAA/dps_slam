@@ -238,6 +238,13 @@ bool OptimizerG2O::handleNewOdom(
     int temp_objects = temp_graph->getObjectNodes().size();
 
     if (temp_graph->optimizeGraph()) {
+      if (gate_.enable) {
+        // The marginals of the walls this temp graph merges, before the keyframe it hangs
+        // on changes the main graph's Hessian.
+        std::vector<std::string> ids;
+        for (const auto & object : temp_graph->getObjectNodes()) {ids.push_back(object.first);}
+        marginals_ms_ = main_graph->cacheMarginals(ids);
+      }
 
       for (auto object : temp_graph->getObjectNodes()) {
         if (!object.second) {
@@ -436,7 +443,8 @@ bool OptimizerG2O::handleNewOdom(
     auto opt_end = std::chrono::steady_clock::now();
     double chi2_after = main_graph->graph_->chi2();
     double opt_ms = std::chrono::duration<double, std::milli>(opt_end - opt_start).count();
-    const double gate_ms = gate_.enable ? main_graph->cacheMarginals() : 0.0;
+    const double gate_ms = marginals_ms_;
+    marginals_ms_ = 0.0;
     const std::vector<dps_slam::GateRecord> gated = main_graph->takeGateRecords();
     const int untested = main_graph->takeGateUntested();
     gate_counts_.untested += untested;
@@ -444,6 +452,7 @@ bool OptimizerG2O::handleNewOdom(
       ++gate_counts_.tested;
       gate_counts_.rejected += g.rejected ? 1 : 0;
       gate_counts_.scaled += (!g.rejected && g.scale < 1.0) ? 1 : 0;
+      gate_counts_.split += g.split ? 1 : 0;
     }
 
     if (generate_odom_map_transform_) {
@@ -591,6 +600,7 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   gate_.enable = _params.gate_enable;
   gate_.accept = _params.gate_chi2_wall;
   gate_.reject = _params.gate_reject_chi2;
+  gate_.split_after = _params.gate_split_after;
   main_graph->setGate(gate_);  // never the temp graph's raw observations
   restrict_map_odom_correction_to_xy_yaw_ = _params.restrict_map_odom_correction_to_xy_yaw;
   level_keyframes_to_odometry_ = _params.level_keyframes_to_odometry;
@@ -628,7 +638,7 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     odom_drift_covariance_floor_ << ", plane_merge_covariance_transform: " <<
     plane_merge_covariance_transform_);
   PARAM("gate_enable: " << gate_.enable << ", gate_chi2_wall: " << gate_.accept <<
-    ", gate_reject_chi2: " << gate_.reject);
+    ", gate_reject_chi2: " << gate_.reject << ", gate_split_after: " << gate_.split_after);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));

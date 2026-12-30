@@ -118,10 +118,12 @@ public:
   // the innovation of a new edge, against the marginals cacheMarginals() keeps, scales the
   // edge's information down or leaves the edge out (consistency_gate.hpp).
   void setGate(const dps_slam::GateConfig & _gate) {gate_ = _gate;}
-  // After optimizeGraph(): the marginal covariances of the last keyframe and of every plane,
-  // with the keyframe-plane cross blocks, in one computeMarginals(). The time it took (ms),
-  // < 0 if it failed (the next keyframe's edges then go in ungated).
-  double cacheMarginals();
+  // Before merging the walls _ids into the graph, after addNewKeyframe(): the marginal
+  // covariances of the keyframe the last optimizeGraph() ended at and of every node of these
+  // walls (split ones too), with the keyframe-plane cross blocks, in one computeMarginals() of
+  // that optimization's Hessian. The time it took (ms), < 0 if it failed (the walls then go in
+  // ungated).
+  double cacheMarginals(const std::vector<std::string> & _ids);
   // The gated edges since the last call, and how many could not be gated (no marginal).
   std::vector<dps_slam::GateRecord> takeGateRecords();
   int takeGateUntested();
@@ -148,8 +150,13 @@ private:
   double wall_manhattan_reference_yaw_rad_ = 0.0;
   double wall_manhattan_max_deviation_rad_ = 0.0;
 
-  // false: leave the edge out. May scale its information.
-  bool gateWallEdge(const std::string & _id, GraphNode * _node, GraphEdge * _edge);
+  void addPlanePriors(GraphNodePlane * _plane);
+  void extendPlaneBoundary(GraphNode * _node, ObjectDetection * _detection);
+  // An observation of a wall the graph has: to the node of it that fits best, scaled, or left
+  // out; split off into a new node after gate_.split_after rejections in a row.
+  void addGatedWallObservation(ObjectDetection * _detection);
+  // false: no marginal of the node, or no prediction of last_odom_node_.
+  bool predictWall(GraphNode * _node, GraphEdge * _edge, dps_slam::WallInnovation & _w);
   struct PlaneMarginal
   {
     Eigen::Matrix3d cov;
@@ -157,6 +164,7 @@ private:
   };
   dps_slam::GateConfig gate_;
   std::unordered_map<const g2o::VertexPlane *, PlaneMarginal> plane_marginals_;
+  OdomNode * optimized_keyframe_ = nullptr;  // last_odom_node_ at the last optimizeGraph()
   OdomNode * marginal_keyframe_ = nullptr;
   Eigen::Matrix<double, 6, 6> keyframe_marginal_ = Eigen::Matrix<double, 6, 6>::Zero();
   // The last keyframe's odometry edge: from, measurement, covariance in the edge's error.
@@ -165,6 +173,11 @@ private:
   Eigen::Matrix<double, 6, 6> increment_cov_ = Eigen::Matrix<double, 6, 6>::Zero();
   std::vector<dps_slam::GateRecord> gate_records_;
   int gate_untested_ = 0;
+  // Split walls: the nodes of a wall (its id, then id/1, ...), the one its last edge went to,
+  // and its rejections in a row.
+  std::unordered_map<std::string, std::vector<std::string>> wall_keys_;
+  std::unordered_map<std::string, std::string> wall_active_;
+  std::unordered_map<std::string, int> reject_streak_;
 };
 
 #endif  // AS2_SLAM__GRAPH_G2O_HPP_

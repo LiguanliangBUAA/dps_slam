@@ -169,7 +169,7 @@ TEST(SyntheticWorld, GateMarginalsKeepTheCrossBlock)
     };
   observe(kf1, 0.0);
   ASSERT_TRUE(graph.optimizeGraph());
-  ASSERT_GE(graph.cacheMarginals(), 0.0);
+  ASSERT_GE(graph.cacheMarginals({"w"}), 0.0);
   const size_t edges = graph.graph_->edges().size();
 
   observe(kf1, 0.5);
@@ -185,7 +185,7 @@ TEST(SyntheticWorld, GateMarginalsKeepTheCrossBlock)
   const synth::Pose inc2 = synth::pose(0.5, 0.2, 0.0, 0.3);
   graph.addNewKeyframe(kf1 * inc2, inc2, c);
   ASSERT_TRUE(graph.optimizeGraph());
-  ASSERT_GE(graph.cacheMarginals(), 0.0);
+  ASSERT_GE(graph.cacheMarginals({"w"}), 0.0);
   observe(kf1 * inc2, 0.0);
   records = graph.takeGateRecords();
   ASSERT_EQ(records.size(), 1u);
@@ -201,10 +201,100 @@ TEST(SyntheticWorld, GateMarginalsKeepTheCrossBlock)
     EXPECT_NEAR(records[0].S_diag(i), expected.S(i, i) + R(i, i), 0.01 * expected.S(i, i)) << i;
   }
   EXPECT_EQ(graph.takeGateUntested(), 0);
+
+  // As the optimizer merges: the next keyframe is in, not optimized yet. Its pose is predicted
+  // from keyframe 2's through the odometry edge, which adds its covariance to R and to that of
+  // keyframe 2 and the plane.
+  ASSERT_TRUE(graph.optimizeGraph());
+  const synth::Pose kf3 = kf1 * inc2 * inc2;
+  graph.addNewKeyframe(kf3, inc2, c);
+  ASSERT_GE(graph.cacheMarginals({"w"}), 0.0);
+  observe(kf3, 0.0);
+  records = graph.takeGateRecords();
+  ASSERT_EQ(records.size(), 1u);
+  EXPECT_FALSE(records[0].rejected);
+  EXPECT_LT(records[0].d2, 1e-6);
+  const auto increment_only = dps_slam::wallInnovation(
+    kf1 * inc2, inc2, c_mqt, world, Eigen::Matrix<double, 9, 9>::Zero(), kf3.inverse() * world, R);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_GT(records[0].S_diag(i), increment_only.S(i, i)) << i;
+  }
+  // Yaw and position drift, which elevation hardly has.
+  EXPECT_GT(increment_only.S(0, 0), 1.2 * R(0, 0));
+  EXPECT_GT(increment_only.S(2, 2), 1.2 * R(2, 2));
+  EXPECT_EQ(graph.takeGateUntested(), 0);
+  // Marginals of other walls only: untested.
+  ASSERT_TRUE(graph.optimizeGraph());
+  graph.addNewKeyframe(kf3 * inc2, inc2, c);
+  ASSERT_GE(graph.cacheMarginals({"other"}), 0.0);
+  observe(kf3 * inc2, 0.0);
+  EXPECT_TRUE(graph.takeGateRecords().empty());
+  EXPECT_EQ(graph.takeGateUntested(), 1);
 }
 
-// One wall seen 50 cm off for 3 m of the loop: with the gate its merged edges are rejected and
-// the trajectory keeps the truth. The offset starts and ends at keyframes here; a temp graph that
+// A wall seen 50 cm off from keyframe 1 on (struct_slam matched another wall to it): rejected
+// twice, the third rejection starts w/1, and from then on each observation goes to the node it
+// fits.
+TEST(SyntheticWorld, GateSplitsAWallRejectedThreeTimesInARow)
+{
+  GraphG2O graph("split");
+  graph.initGraph();
+  dps_slam::GateConfig gate;
+  gate.enable = true;
+  gate.split_after = 3;
+  graph.setGate(gate);
+  synth::Cov6 c = synth::Cov6::Zero();
+  c.diagonal() << 4e-4, 4e-4, 1e-4, 1e-5, 1e-5, 4e-4;
+  const Eigen::Matrix3d R = Eigen::Vector3d(1e-4, 1e-4, 4e-4).asDiagonal();
+  const g2o::Plane3D world(Eigen::Vector4d(1.0, 0.0, 0.0, -4.0));
+  auto observe = [&](const synth::Pose & from, double offset) {
+      OdometryInfo info;
+      info.map_ref = from;
+      g2o::Plane3D body = from.inverse() * world;
+      body.oplus(Eigen::Vector3d(0.0, 0.0, offset));
+      auto * det = new ObjectDetectionPlane("w", body, R, false);
+      det->prepareMeasurements(info);
+      graph.addNewObjectDetection(det);
+    };
+  synth::Pose kf = synth::pose(1.0, 0.0, 0.0, 0.0);
+  graph.addNewKeyframe(kf, kf, c);
+  observe(kf, 0.0);
+  ASSERT_TRUE(graph.optimizeGraph());
+  const synth::Pose step = synth::pose(0.2, 0.0, 0.0, 0.0);
+  const std::vector<double> offsets = {0.5, 0.5, 0.5, 0.5, 0.0, 0.5};
+  std::vector<dps_slam::GateRecord> seen;
+  for (double offset : offsets) {
+    kf = kf * step;
+    graph.addNewKeyframe(kf, step, c);
+    ASSERT_GE(graph.cacheMarginals({"w"}), 0.0);
+    observe(kf, offset);
+    const auto records = graph.takeGateRecords();
+    ASSERT_EQ(records.size(), 1u);
+    seen.push_back(records[0]);
+    ASSERT_TRUE(graph.optimizeGraph());
+  }
+  EXPECT_EQ(graph.takeGateUntested(), 0);
+  for (int i = 0; i < 3; ++i) {EXPECT_TRUE(seen[i].rejected) << i;}
+  EXPECT_FALSE(seen[1].split);
+  EXPECT_TRUE(seen[2].split);
+  EXPECT_EQ(seen[2].node, "w/1");
+  EXPECT_FALSE(seen[3].rejected);
+  EXPECT_EQ(seen[3].node, "w/1");
+  EXPECT_FALSE(seen[4].rejected);
+  EXPECT_EQ(seen[4].node, "w");
+  EXPECT_FALSE(seen[5].rejected);
+  EXPECT_EQ(seen[5].node, "w/1");
+  const auto nodes = graph.getObjectNodes();
+  ASSERT_EQ(nodes.count("w/1"), 1u);
+  auto * w = dynamic_cast<GraphNodePlane *>(nodes.at("w"));
+  auto * w1 = dynamic_cast<GraphNodePlane *>(nodes.at("w/1"));
+  ASSERT_TRUE(w && w1);
+  EXPECT_NEAR(w->getPlane().distance(), 4.0, 0.01);
+  EXPECT_NEAR(w1->getPlane().distance(), 4.5, 0.01);
+}
+
+// One wall seen 50 cm off for 3 m of the loop: with the gate its merged edges are rejected, then
+// split off into a node of their own, and the trajectory keeps the truth. The offset starts and ends at keyframes here; a temp graph that
 // saw the wall both ways would average the two in the temp graph, which is not gated, and its
 // edge would pass a few cm off (k in [60, 66) does that: the error only drops from 1.6 to 1.3 cm).
 TEST(SyntheticWorld, GateRejectsAWallOffBy50cm)
@@ -233,12 +323,13 @@ TEST(SyntheticWorld, GateRejectsAWallOffBy50cm)
   const double error_on = run_with(true, on);
   EXPECT_EQ(off.tested, 0);
   EXPECT_GT(on.tested, 50);
-  EXPECT_GE(on.rejected, 4);
+  EXPECT_GE(on.rejected, 3);
+  EXPECT_GE(on.split, 1);
   EXPECT_GT(error_off, 0.01);
   EXPECT_LT(error_on, 0.1 * error_off);
   std::cout << "max position error: gate off " << error_off << " m, on " << error_on << " m;"
             << " gated " << on.tested << ", scaled " << on.scaled << ", rejected " << on.rejected
-            << ", untested " << on.untested << std::endl;
+            << ", untested " << on.untested << ", split " << on.split << std::endl;
 }
 
 TEST(SyntheticWorld, DriftFullOdometryEdges)
