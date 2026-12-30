@@ -332,7 +332,10 @@ void SemanticSlam::processOdometryReceived(
     // msg->header.stamp;
     bool new_node_added = optimizer_ptr_->handleNewOdom(odometry_received_);
 
-    last_odometry_received_ = odometry_received_;
+    {
+      std::lock_guard<std::mutex> lock(last_odometry_mutex_);
+      last_odometry_received_ = odometry_received_;
+    }
 
     if (new_node_added) {
       if (visualize_graphs_) {
@@ -340,8 +343,8 @@ void SemanticSlam::processOdometryReceived(
         visualizeCleanTempGraph();
       }
       publishOptimizedDetections(_header);
-      updateMapOdomTransform(_header);
-      updateEarthMapTransform(_header);
+      // map_odom_transform_msg_/earth_map_transform_msg_ are left to the TF timer, their only
+      // reader: writing them here too raced with it on the frame_id strings (heap corruption).
       // DEBUG_LOG_DURATION
     }
   }
@@ -418,7 +421,13 @@ void SemanticSlam::processOdometryMessage(
 void SemanticSlam::detectionsCallback(
   const dps_slam_msgs::msg::DetectionWithIDArray::SharedPtr msg)
 {
-  if (last_odometry_received_.odometry.translation().isZero()) {
+  // The odometry callback writes it from another thread: one consistent copy for this callback.
+  OdometryWithCovariance last_odometry;
+  {
+    std::lock_guard<std::mutex> lock(last_odometry_mutex_);
+    last_odometry = last_odometry_received_;
+  }
+  if (last_odometry.odometry.translation().isZero()) {
     WARN("Detection received before odometry info");
     return;
   }
@@ -438,9 +447,9 @@ void SemanticSlam::detectionsCallback(
     auto detection_odometry_transform =
       tf_buffer_->lookupTransform(odom_frame_, robot_frame_, target_ts, tf_timeout);
     detection_odometry.odometry = convertToIsometry3d(detection_odometry_transform.transform);
-    detection_odometry.covariance = last_odometry_received_.covariance;
-    detection_odometry.drift = last_odometry_received_.drift;
-    detection_odometry.has_drift = last_odometry_received_.has_drift;
+    detection_odometry.covariance = last_odometry.covariance;
+    detection_odometry.drift = last_odometry.drift;
+    detection_odometry.has_drift = last_odometry.has_drift;
   } catch (const tf2::TransformException & ex) {
     RCLCPP_INFO(
       this->get_logger(), "Could not transform %s to %s: %s", odom_frame_.c_str(),
@@ -1170,6 +1179,7 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
   } else {
     optimizer_params.robust_kernel_delta = 3.0;
   }
+  this->get_parameter_or("huber_delta_by_dof", optimizer_params.huber_delta_by_dof, false);
   if (this->has_parameter("odom_covariance_floor")) {
     optimizer_params.odom_covariance_floor =
       this->get_parameter("odom_covariance_floor").as_double();

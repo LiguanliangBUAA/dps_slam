@@ -417,6 +417,7 @@ bool OptimizerG2O::handleNewOdom(
     temp_graph.reset();
     temp_graph = std::make_shared<GraphG2O>("Temp Graph");
     temp_graph->setRobustKernelDelta(robust_kernel_delta_);
+    temp_graph->setHuberDeltaByDof(huber_delta_by_dof_);
     temp_graph->setRestrictKeyframeHeightToOdometry(restrict_map_odom_correction_to_xy_yaw_);
     temp_graph->setLevelKeyframesToOdometry(level_keyframes_to_odometry_);
     temp_graph->setWallVerticalPriorStd(wall_vertical_prior_std_rad_);
@@ -618,11 +619,13 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   throttle_detections_ = _params.throttle_detections;
   use_dual_graph_ = _params.use_dual_graph;
   robust_kernel_delta_ = _params.robust_kernel_delta;
+  huber_delta_by_dof_ = _params.huber_delta_by_dof;
   odom_covariance_floor_ = _params.odom_covariance_floor;
   odom_yaw_covariance_floor_ = _params.odom_yaw_covariance_floor;
   odom_translation_covariance_floor_ = _params.odom_translation_covariance_floor;
   wall_vertical_prior_std_rad_ = _params.wall_vertical_prior_std_deg * M_PI / 180.0;
   main_graph->setRobustKernelDelta(robust_kernel_delta_);
+  main_graph->setHuberDeltaByDof(huber_delta_by_dof_);
   main_graph->setRestrictKeyframeHeightToOdometry(restrict_map_odom_correction_to_xy_yaw_);
   main_graph->setLevelKeyframesToOdometry(level_keyframes_to_odometry_);
   wall_manhattan_prior_std_rad_ = _params.wall_manhattan_prior_std_deg * M_PI / 180.0;
@@ -634,6 +637,7 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     wall_manhattan_max_deviation_rad_);
   if (temp_graph) {
     temp_graph->setRobustKernelDelta(robust_kernel_delta_);
+    temp_graph->setHuberDeltaByDof(huber_delta_by_dof_);
     temp_graph->setRestrictKeyframeHeightToOdometry(restrict_map_odom_correction_to_xy_yaw_);
     temp_graph->setLevelKeyframesToOdometry(level_keyframes_to_odometry_);
     temp_graph->setWallVerticalPriorStd(wall_vertical_prior_std_rad_);
@@ -657,6 +661,7 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));
   PARAM(PRINT_VAR(robust_kernel_delta_));
+  PARAM(PRINT_VAR(huber_delta_by_dof_));
   PARAM(PRINT_VAR(odom_covariance_floor_));
   PARAM(PRINT_VAR(odom_yaw_covariance_floor_));
   PARAM(PRINT_VAR(odom_translation_covariance_floor_));

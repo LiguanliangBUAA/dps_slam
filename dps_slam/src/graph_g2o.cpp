@@ -273,6 +273,11 @@ void GraphG2O::setRobustKernelDelta(double _delta)
   robust_kernel_delta_ = _delta;
 }
 
+void GraphG2O::setHuberDeltaByDof(bool _by_dof)
+{
+  huber_delta_by_dof_ = _by_dof;
+}
+
 void GraphG2O::setLevelKeyframesToOdometry(bool _level)
 {
   level_keyframes_to_odometry_ = _level;
@@ -312,7 +317,11 @@ void GraphG2O::addEdge(GraphEdge & _edge)
   auto * optimizable_edge = dynamic_cast<g2o::OptimizableGraph::Edge *>(_edge.getEdge());
   if (optimizable_edge) {
     g2o::RobustKernelHuber * robust_kernel = new g2o::RobustKernelHuber();
-    robust_kernel->setDelta(robust_kernel_delta_);
+    // By dof: sqrt(chi2(dof, 0.95)), the same tail share for every edge type (3.55 for an
+    // odometry edge, 2.80 for a wall's); else one delta for all.
+    robust_kernel->setDelta(
+      huber_delta_by_dof_ ? dps_slam::huberDelta(optimizable_edge->dimension()) :
+      robust_kernel_delta_);
     optimizable_edge->setRobustKernel(robust_kernel);
   } else {
     WARN_GRAPH("Edge is not an OptimizableGraph::Edge, robust kernel not set");

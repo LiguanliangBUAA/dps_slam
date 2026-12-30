@@ -295,6 +295,39 @@ TEST(SyntheticWorld, GateSplitsAWallRejectedThreeTimesInARow)
   EXPECT_NEAR(w1->getPlane().distance(), 4.5, 0.01);
 }
 
+// A3.5: with huber_delta_by_dof every edge's Huber delta is sqrt(chi2(its dof, 0.95)) (an odometry
+// edge's 3.55, a wall's 2.80); without, the one robust_kernel_delta.
+TEST(SyntheticWorld, HuberDeltaFollowsTheEdgeDof)
+{
+  for (bool by_dof : {false, true}) {
+    GraphG2O graph("huber");
+    graph.initGraph();
+    graph.setRobustKernelDelta(3.0);
+    graph.setHuberDeltaByDof(by_dof);
+    synth::Cov6 c = synth::Cov6::Zero();
+    c.diagonal() << 4e-4, 4e-4, 1e-4, 1e-5, 1e-5, 4e-4;
+    const synth::Pose kf = synth::pose(1.0, 0.0, 0.0, 0.0);
+    graph.addNewKeyframe(kf, kf, c);
+    OdometryInfo info;
+    info.map_ref = kf;
+    const g2o::Plane3D world(Eigen::Vector4d(1.0, 0.0, 0.0, -4.0));
+    auto * det = new ObjectDetectionPlane(
+      "w", kf.inverse() * world, Eigen::Matrix3d::Identity() * 1e-4, false);
+    det->prepareMeasurements(info);
+    graph.addNewObjectDetection(det);
+    std::set<int> dims;
+    for (auto * hyper_edge : graph.graph_->edges()) {
+      auto * e = static_cast<g2o::OptimizableGraph::Edge *>(hyper_edge);
+      if (!e->robustKernel()) {continue;}
+      dims.insert(e->dimension());
+      const double expected = by_dof ? dps_slam::huberDelta(e->dimension()) : 3.0;
+      EXPECT_DOUBLE_EQ(e->robustKernel()->delta(), expected) << by_dof << " dim " << e->dimension();
+    }
+    EXPECT_EQ(dims.count(6), 1u) << by_dof;
+    EXPECT_EQ(dims.count(3), 1u) << by_dof;
+  }
+}
+
 // A split wall seen just the once: taken out split_confirm_keyframes later, and the next split of
 // the same wall gets a name of its own.
 TEST(SyntheticWorld, GatePrunesASplitWallSeenOnce)

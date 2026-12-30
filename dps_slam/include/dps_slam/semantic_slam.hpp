@@ -168,7 +168,9 @@ private:
   std::unique_ptr<OptimizerG2O> optimizer_ptr_;
   std::unique_ptr<CsvLogger> csv_logger_;
 
+  // Written by the odometry callback group, read by the detections one: take a copy under the lock.
   OdometryWithCovariance last_odometry_received_;
+  mutable std::mutex last_odometry_mutex_;
   geometry_msgs::msg::TransformStamped map_odom_transform_msg_;
   geometry_msgs::msg::TransformStamped earth_map_transform_msg_;
   Eigen::Isometry3d earth_to_map_transform_;

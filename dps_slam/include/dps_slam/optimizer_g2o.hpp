@@ -46,6 +46,7 @@
 #include <g2o/types/slam3d/types_slam3d.h>
 #include <g2o/types/slam3d/vertex_se3.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <unordered_set>
@@ -72,6 +73,8 @@ struct OptimizerG2OParameters
   bool throttle_detections;
   bool use_dual_graph;
   double robust_kernel_delta;  // Huber delta applied to every graph edge
+  // A3.5: each edge's Huber delta is sqrt(chi2(its dof, 0.95)) instead (both graphs).
+  bool huber_delta_by_dof = false;
   // Minimum variance of every odometry edge DOF (m^2 / rad^2).
   double odom_covariance_floor = 1e-4;
   // < 0 uses odom_covariance_floor.
@@ -171,7 +174,9 @@ private:
   void updateOdomMapTransformLocked();
 
   bool first_odom_ = true;
-  bool temp_graph_generated_ = false;
+  // Set by the detections callback group under graph_mutex_, read by the odometry one before
+  // it takes the lock (to pick the keyframe threshold).
+  std::atomic<bool> temp_graph_generated_{false};
   bool init_main_graph_ = true;
   // TODO(dps): add time_threshold_
   double translation_distance_from_last_node_ = 0.0;
@@ -206,6 +211,7 @@ private:
   bool throttle_detections_ = true;
   bool use_dual_graph_ = true;
   double robust_kernel_delta_ = 3.0;
+  bool huber_delta_by_dof_ = false;
   double odom_covariance_floor_ = 1e-4;
   double odom_yaw_covariance_floor_ = -1.0;
   double odom_translation_covariance_floor_ = -1.0;

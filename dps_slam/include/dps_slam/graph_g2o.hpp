@@ -106,6 +106,9 @@ public:
   // optimized trajectory under plain least-squares. Needs empirical tuning against
   // real data; roughly, smaller = rejects outliers more aggressively.
   void setRobustKernelDelta(double _delta);
+  // true: the Huber delta of an edge added from now on is sqrt(chi2(its dof, 0.95)) instead of
+  // the one delta above (dps_slam::huberDelta()).
+  void setHuberDeltaByDof(bool _by_dof);
   // When true (default), every keyframe added from now on gets a HeightPriorEdge
   // pinning its z to raw odometry. See graph_edge_types.hpp.
   void setRestrictKeyframeHeightToOdometry(bool _restrict);
@@ -148,6 +151,7 @@ private:
   std::vector<GraphNode *> graph_nodes_;
   std::vector<GraphEdge *> graph_edges_;
   double robust_kernel_delta_ = 3.0;
+  bool huber_delta_by_dof_ = false;
   bool restrict_keyframe_height_to_odometry_ = true;
   bool level_keyframes_to_odometry_ = false;
   double wall_vertical_prior_std_rad_ = 0.0;
