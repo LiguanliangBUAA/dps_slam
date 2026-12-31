@@ -381,6 +381,17 @@ bool OptimizerG2O::handleNewOdom(
                       << "," << main_graph->graph_->vertices().size()
                       << "," << main_graph->graph_->edges().size() << std::endl;
             if (cov_matrix.size() == 0) { continue; }
+            // A3.7: the temp graph's marginal shrinks with every detection it fuses, but the
+            // detector's bias for one viewpoint (0.5-0.7 deg on the lab bag) does not: floor
+            // the merged edge's azimuth and distance std. (tangent order: azimuth, elevation, d).
+            if (wall_merge_azimuth_floor_rad_ > 0.0 && cov_matrix.rows() == 3) {
+              cov_matrix(0, 0) = std::max(
+                cov_matrix(0, 0), wall_merge_azimuth_floor_rad_ * wall_merge_azimuth_floor_rad_);
+            }
+            if (wall_merge_distance_floor_ > 0.0 && cov_matrix.rows() == 3) {
+              cov_matrix(2, 2) = std::max(
+                cov_matrix(2, 2), wall_merge_distance_floor_ * wall_merge_distance_floor_);
+            }
             // Carry the observed extent along: without it the main-graph plane has no
             // boundary and is drawn as a 2x2 m slab at its closest point to the map origin,
             // i.e. a wall far away from where it was seen.
@@ -633,10 +644,13 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   relations_.sigma_angle = _params.relation_sigma_angle_deg * M_PI / 180.0;
   relations_.sigma_dist = _params.relation_sigma_dist_m;
   relations_.k_candidates = _params.relation_k_candidates;
+  relations_.max_per_type = _params.relation_max_per_type;
   relations_.coplanar_gap = _params.relation_coplanar_gap_m;
   relations_.dcs_phi = _params.relation_dcs_phi;
   relations_.prune_streak = _params.relation_prune_streak;
   main_graph->setRelations(relations_);  // main graph only
+  wall_merge_azimuth_floor_rad_ = _params.wall_merge_azimuth_floor_deg * M_PI / 180.0;
+  wall_merge_distance_floor_ = _params.wall_merge_distance_floor_m;
   if (relations_.enable && _params.wall_manhattan_prior_std_deg > 0.0) {
     WARN("relations_enable and wall_manhattan_prior_std_deg both on: the Manhattan prior already "
       "pulls every wall to the grid, and relation edges then count the same assumption twice");
@@ -685,11 +699,13 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     ", gate_split_confirm_keyframes: " << gate_.split_confirm_keyframes);
   PARAM("outlier_removal_enable: " << outliers_.enable << ", outlier_chi2: " << outliers_.chi2 <<
     ", outlier_streak: " << outliers_.streak);
+  PARAM("wall_merge_azimuth_floor_deg: " << wall_merge_azimuth_floor_rad_ * 180.0 / M_PI <<
+    ", wall_merge_distance_floor_m: " << wall_merge_distance_floor_);
   PARAM("relations_enable: " << relations_.enable << " (parallel " << relations_.parallel <<
     ", orthogonal " << relations_.orthogonal << ", coplanar " << relations_.coplanar <<
     "), angle_tol_deg: " << relations_.angle_tol * 180.0 / M_PI << ", sigma_angle_deg: " <<
     relations_.sigma_angle * 180.0 / M_PI << ", sigma_dist_m: " << relations_.sigma_dist <<
-    ", k: " << relations_.k_candidates << ", coplanar_gap_m: " << relations_.coplanar_gap <<
+    ", k: " << relations_.k_candidates << ", max_per_type: " << relations_.max_per_type << ", coplanar_gap_m: " << relations_.coplanar_gap <<
     ", dcs_phi: " << relations_.dcs_phi << ", prune_streak: " << relations_.prune_streak);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));

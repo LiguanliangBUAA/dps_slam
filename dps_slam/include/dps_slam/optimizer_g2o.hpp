@@ -107,6 +107,9 @@ struct OptimizerG2OParameters
   bool outlier_removal_enable = false;
   double outlier_chi2 = 16.3;
   int outlier_streak = 3;
+  // A3.7: floor (std) of a merged wall edge's azimuth and distance; <= 0: none.
+  double wall_merge_azimuth_floor_deg = 0.0;
+  double wall_merge_distance_floor_m = 0.0;
   // Module B: relation edges between walls (main graph only, relation_manager.hpp).
   bool relations_enable = false;
   std::vector<std::string> relation_types = {"parallel", "orthogonal", "coplanar"};
@@ -114,6 +117,7 @@ struct OptimizerG2OParameters
   double relation_sigma_angle_deg = 1.0;
   double relation_sigma_dist_m = 0.05;
   int relation_k_candidates = 5;
+  int relation_max_per_type = 0;  // per wall and type; 0: no cap
   double relation_coplanar_gap_m = 2.0;
   double relation_dcs_phi = 1.0;
   int relation_prune_streak = 5;
@@ -233,6 +237,8 @@ private:
   dps_slam::GateConfig gate_;
   dps_slam::OutlierConfig outliers_;
   dps_slam::RelationConfig relations_;
+  double wall_merge_azimuth_floor_rad_ = 0.0;
+  double wall_merge_distance_floor_ = 0.0;
   GateCounts gate_counts_;
   double marginals_ms_ = 0.0;  // of the last merge, for its keyframe's health row
   size_t odom_without_drift_ = 0;  // drift_full: odometry that came without a P_drift

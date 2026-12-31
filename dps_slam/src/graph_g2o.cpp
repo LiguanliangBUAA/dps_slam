@@ -48,6 +48,7 @@
 #include <g2o/core/parameter.h>
 #include <g2o/types/slam3d/parameter_se3_offset.h>
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -838,6 +839,14 @@ void GraphG2O::proposeRelations()
   }
   if (pairs.empty()) {return;}
 
+  // Relation edges of each type per wall, for max_per_type: the hypotheses come nearest first for
+  // each wall, so a full wall keeps its nearest relations. Per type, so that a wall full of
+  // parallel relations across a corridor still takes the coplanar one to its next piece.
+  std::map<std::pair<const g2o::VertexPlane *, dps_slam::RelationType>, int> count;
+  for (const auto & r : relations_list_) {
+    ++count[{r.planes.first, r.type}];
+    ++count[{r.planes.second, r.type}];
+  }
   // Classify first: only the pairs that look related need marginals.
   struct Hypothesis
   {
@@ -857,7 +866,14 @@ void GraphG2O::proposeRelations()
     const dps_slam::RelationClass cls = dps_slam::classifyRelation(
       pa.normal(), pa.distance(), pb.normal(), pb.distance(), gap, relations_.sigma_dist,
       relations_);
-    if (cls.type != dps_slam::RelationType::kNone) {hypotheses.push_back({pair, cls});}
+    if (cls.type == dps_slam::RelationType::kNone) {continue;}
+    if (relations_.max_per_type > 0 &&  // full already: no marginals for it
+      (count[{pair.first, cls.type}] >= relations_.max_per_type ||
+      count[{pair.second, cls.type}] >= relations_.max_per_type))
+    {
+      continue;
+    }
+    hypotheses.push_back({pair, cls});
   }
   if (hypotheses.empty()) {return;}
 
@@ -877,6 +893,12 @@ void GraphG2O::proposeRelations()
   }
   const int keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
   for (const auto & h : hypotheses) {
+    if (relations_.max_per_type > 0 &&
+      (count[{h.pair.first, h.cls.type}] >= relations_.max_per_type ||
+      count[{h.pair.second, h.cls.type}] >= relations_.max_per_type))
+    {
+      continue;
+    }
     const Wall & a = walls[h.pair.first];
     const Wall & b = walls[h.pair.second];
     if (!spinv.block(a.index, a.index) || !spinv.block(b.index, b.index)) {continue;}
@@ -956,6 +978,8 @@ void GraphG2O::proposeRelations()
     rel.edge = edge;
     relations_list_.push_back(rel);
     related_.insert(rel.planes);
+    ++count[{h.pair.first, h.cls.type}];
+    ++count[{h.pair.second, h.cls.type}];
     r.status = "added";
     relation_records_.push_back(r);
     ++relation_counts_.added;

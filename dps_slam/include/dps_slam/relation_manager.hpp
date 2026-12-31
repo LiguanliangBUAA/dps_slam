@@ -55,6 +55,7 @@ struct RelationConfig
   double sigma_angle = 1.0 * M_PI / 180.0;  // sigma_rel: how straight the building is
   double sigma_dist = 0.05;                 // m, coplanar offset
   int k_candidates = 5;                     // nearest walls tried for each wall
+  int max_per_type = 0;                     // relation edges of one type a wall may have (0: any)
   double coplanar_gap = 2.0;                // m, along-wall gap of two pieces of one plane
   double chi2_1 = 6.63, chi2_2 = 9.21;      // chi2(1), chi2(2) at 0.99
   double dcs_phi = 1.0;

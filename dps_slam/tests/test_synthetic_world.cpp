@@ -7,6 +7,7 @@
 #include <set>
 
 #include <iostream>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -619,10 +620,12 @@ struct CorridorResult
   std::vector<GraphG2O::RelationState> states;
 };
 
-CorridorResult runCorridor(const Corridor & corridor, bool relations, double yaw_per_step)
+CorridorResult runCorridor(
+  const Corridor & corridor, bool relations, double yaw_per_step, int max_per_type = 0)
 {
   OptimizerG2OParameters params = synth::realParameters();
   params.relations_enable = relations;
+  params.relation_max_per_type = max_per_type;
   synth::Run run(params);
   const auto truth = corridor.truth();
   const auto odom = synth::withYawDrift(truth, yaw_per_step);
@@ -660,6 +663,28 @@ TEST(SyntheticWorld, RelationsCarryTheHeadingDownACorridor)
   // 16 cm / 0.71 deg to 5.7 cm / 0.25 deg with k = 5 (32 relations).
   EXPECT_LT(on.end_error, 0.4 * off.end_error);
   EXPECT_LT(on.end_yaw_error, 0.4 * off.end_yaw_error);
+}
+
+// Pieces next to each other share the keyframe their merge hangs on (dual graph), so a piece
+// relates to the pieces two away, all parallel: two behind (both sides) and two ahead. A cap of 2
+// fills up with the ones behind and breaks the chain (8 relations, 16 -> 12 cm); 4 keeps it.
+TEST(SyntheticWorld, RelationsCappedPerWallAndType)
+{
+  Corridor corridor;
+  const CorridorResult off = runCorridor(corridor, false, 2e-4);
+  const CorridorResult on = runCorridor(corridor, true, 2e-4, 4);
+  std::map<std::pair<std::string, dps_slam::RelationType>, int> per_wall;
+  for (const auto & r : on.states) {
+    ++per_wall[{r.a, r.type}];
+    ++per_wall[{r.b, r.type}];
+  }
+  int most = 0;
+  for (const auto & w : per_wall) {most = std::max(most, w.second);}
+  std::cout << "capped at 4 a type: " << on.states.size() << " relations, end error " <<
+    on.end_error << " m (off " << off.end_error << ")" << std::endl;
+  EXPECT_LE(most, 4);
+  EXPECT_LT(on.states.size(), 32u);  // uncapped
+  EXPECT_LT(on.end_error, 0.5 * off.end_error);
 }
 
 TEST(SyntheticWorld, RelationsOffChangeNothing)

@@ -1247,6 +1247,10 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     "outlier_removal_enable", optimizer_params.outlier_removal_enable, false);
   this->get_parameter_or("outlier_chi2", optimizer_params.outlier_chi2, 16.3);
   this->get_parameter_or("outlier_streak", optimizer_params.outlier_streak, 3);
+  this->get_parameter_or(
+    "wall_merge_azimuth_floor_deg", optimizer_params.wall_merge_azimuth_floor_deg, 0.0);
+  this->get_parameter_or(
+    "wall_merge_distance_floor_m", optimizer_params.wall_merge_distance_floor_m, 0.0);
   this->get_parameter_or("relations_enable", optimizer_params.relations_enable, false);
   this->get_parameter_or(
     "relation_types", optimizer_params.relation_types,
@@ -1256,6 +1260,7 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     "relation_sigma_angle_deg", optimizer_params.relation_sigma_angle_deg, 1.0);
   this->get_parameter_or("relation_sigma_dist_m", optimizer_params.relation_sigma_dist_m, 0.05);
   this->get_parameter_or("relation_k_candidates", optimizer_params.relation_k_candidates, 5);
+  this->get_parameter_or("relation_max_per_type", optimizer_params.relation_max_per_type, 0);
   this->get_parameter_or("relation_coplanar_gap_m", optimizer_params.relation_coplanar_gap_m, 2.0);
   this->get_parameter_or("relation_dcs_phi", optimizer_params.relation_dcs_phi, 1.0);
   this->get_parameter_or("relation_prune_streak", optimizer_params.relation_prune_streak, 5);
