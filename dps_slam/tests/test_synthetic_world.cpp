@@ -3,9 +3,11 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <random>
 #include <set>
 
 #include <iostream>
+#include <memory>
 #include <vector>
 
 #include <g2o/types/slam3d/edge_se3.h>
@@ -563,6 +565,167 @@ TEST(SyntheticWorld, DriftIsIgnoredOutsideDriftFull)
   for (size_t i = 0; i < a.size(); ++i) {
     EXPECT_TRUE(a[i].matrix() == b[i].matrix()) << "keyframe " << i;
   }
+}
+
+// Module B: a 30 m corridor whose walls (y = 0 and y = 3) are cut into 5 m pieces, each seen only
+// from the keyframes beside it under an id of its own: no two pieces share a keyframe, so only
+// relations carry the heading from one to the next. Pieces in `tilted` are built `tilt` rad off
+// (about their middle): a relation to them is wrong.
+struct Corridor
+{
+  double length = 30.0, piece = 5.0, width = 3.0;
+  std::set<int> tilted;
+  double tilt = 0.0;
+
+  int pieces() const {return static_cast<int>(std::round(length / piece));}
+  g2o::Plane3D plane(int i, bool far) const
+  {
+    const double a = tilted.count(i) ? tilt : 0.0;
+    const Eigen::Vector3d middle((i + 0.5) * piece, far ? width : 0.0, 0.0);
+    Eigen::Vector3d n(-std::sin(a), std::cos(a), 0.0);
+    if (far) {n = -n;}
+    return g2o::Plane3D(Eigen::Vector4d(n.x(), n.y(), n.z(), -n.dot(middle)));
+  }
+  std::vector<synth::Pose> truth(double step = 0.1) const
+  {
+    std::vector<synth::Pose> out;
+    for (int k = 0; k * step <= length - 0.05; ++k) {out.push_back(synth::pose(k * step, 1.5, 1.0, 0.0));}
+    return out;
+  }
+  // Every piece beside truth[k], in the robot frame, with noise.
+  void drive(synth::Run & run, const std::vector<synth::Pose> & truth,
+    const std::vector<synth::Pose> & odom, double az_std, double d_std) const
+  {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    for (size_t k = 0; k < truth.size(); ++k) {
+      run.odometry(odom[k]);
+      const int i = std::min(static_cast<int>(truth[k].translation().x() / piece), pieces() - 1);
+      std::vector<std::pair<std::string, g2o::Plane3D>> seen;
+      for (bool far : {false, true}) {
+        g2o::Plane3D body = truth[k].inverse() * plane(i, far);
+        body.oplus(Eigen::Vector3d(az_std * gauss(rng), 0.0, d_std * gauss(rng)));
+        seen.emplace_back(std::string(far ? "b" : "a") + std::to_string(i), body);
+      }
+      run.detections(seen);
+    }
+  }
+};
+
+struct CorridorResult
+{
+  double end_error = 0.0, max_error = 0.0, end_yaw_error = 0.0;
+  GraphG2O::RelationCounts counts;
+  std::vector<GraphG2O::RelationState> states;
+};
+
+CorridorResult runCorridor(const Corridor & corridor, bool relations, double yaw_per_step)
+{
+  OptimizerG2OParameters params = synth::realParameters();
+  params.relations_enable = relations;
+  synth::Run run(params);
+  const auto truth = corridor.truth();
+  const auto odom = synth::withYawDrift(truth, yaw_per_step);
+  corridor.drive(run, truth, odom, 0.2 * M_PI / 180.0, 0.01);
+  const Matched kf = matchKeyframes(run, truth, odom);
+  CorridorResult r;
+  r.max_error = maxPositionError(kf.slam, kf.truth);
+  r.end_error = (kf.slam.back().translation() - kf.truth.back().translation()).norm();
+  r.end_yaw_error = std::abs(synth::yawOf(kf.truth.back().inverse() * kf.slam.back()));
+  r.counts = run.optimizer().main_graph->relationCounts();
+  r.states = run.optimizer().main_graph->relationStates();
+  return r;
+}
+
+TEST(SyntheticWorld, RelationsCarryTheHeadingDownACorridor)
+{
+  Corridor corridor;
+  // 0.6 deg a piece, 3.4 deg over the corridor. Each piece takes out the drift along it (its
+  // keyframes all see it); what is left is the heading each new piece starts from, which only
+  // relations to the pieces before it can correct: 0.7 deg and 16 cm at the end without.
+  const double drift = 2e-4;
+  const CorridorResult off = runCorridor(corridor, false, drift);
+  const CorridorResult on = runCorridor(corridor, true, drift);
+  std::cout << "corridor end error: relations off " << off.end_error << " m / " <<
+    off.end_yaw_error * 180.0 / M_PI << " deg, on " << on.end_error << " m / " <<
+    on.end_yaw_error * 180.0 / M_PI << " deg; relations added " << on.counts.added <<
+    ", rejected " << on.counts.rejected << ", pruned " << on.counts.pruned << std::endl;
+  EXPECT_EQ(off.counts.added, 0);
+  EXPECT_GT(off.end_error, 0.1);  // the drift between pieces is real
+  // Each piece to the next on both sides, and across: 5 boundaries, at least 2 relations each;
+  // at most k proposed by each of the 12 pieces.
+  EXPECT_GE(on.counts.added, 10);
+  EXPECT_LE(on.counts.added, 12 * 5);
+  EXPECT_EQ(on.counts.pruned, 0);
+  // 16 cm / 0.71 deg to 5.7 cm / 0.25 deg with k = 5 (32 relations).
+  EXPECT_LT(on.end_error, 0.4 * off.end_error);
+  EXPECT_LT(on.end_yaw_error, 0.4 * off.end_yaw_error);
+}
+
+TEST(SyntheticWorld, RelationsOffChangeNothing)
+{
+  Corridor corridor;
+  OptimizerG2OParameters params = synth::realParameters();
+  synth::Run a(params);
+  params.relations_enable = false;
+  params.relation_sigma_angle_deg = 0.1;  // ignored while off
+  synth::Run b(params);
+  const auto truth = corridor.truth();
+  const auto odom = synth::withYawDrift(truth, 2e-4);
+  corridor.drive(a, truth, odom, 0.2 * M_PI / 180.0, 0.01);
+  corridor.drive(b, truth, odom, 0.2 * M_PI / 180.0, 0.01);
+  const auto pa = a.keyframePoses(), pb = b.keyframePoses();
+  ASSERT_EQ(pa.size(), pb.size());
+  for (size_t i = 0; i < pa.size(); ++i) {
+    EXPECT_EQ((pa[i].matrix() - pb[i].matrix()).norm(), 0.0);
+  }
+}
+
+// The order relations are proposed in, and so edge ids, must not follow vertex addresses.
+TEST(SyntheticWorld, RelationRunsAreBitForBitRepeatable)
+{
+  Corridor corridor;
+  corridor.tilted = {1, 4};
+  corridor.tilt = 2.5 * M_PI / 180.0;
+  OptimizerG2OParameters params = synth::realParameters();
+  params.relations_enable = true;
+  const auto truth = corridor.truth();
+  const auto odom = synth::withYawDrift(truth, 2e-4);
+  std::vector<std::vector<synth::Pose>> poses;
+  for (int r = 0; r < 3; ++r) {
+    auto run = std::make_unique<synth::Run>(params);
+    std::vector<char> spacer(1024 * (r + 1));  // moves the next run's heap
+    corridor.drive(*run, truth, odom, 0.2 * M_PI / 180.0, 0.01);
+    poses.push_back(run->keyframePoses());
+  }
+  for (int r = 1; r < 3; ++r) {
+    ASSERT_EQ(poses[r].size(), poses[0].size());
+    for (size_t i = 0; i < poses[0].size(); ++i) {
+      ASSERT_EQ((poses[r][i].matrix() - poses[0][i].matrix()).norm(), 0.0) << r << " " << i;
+    }
+  }
+}
+
+// 30% of the pieces built 2.5 deg off: inside angle_tol, so they are taken for parallel or
+// coplanar. The chi2 test and the DCS kernel must keep them from bending the trajectory: it is no
+// worse than without relations, and still better than odometry.
+TEST(SyntheticWorld, WrongRelationsDoNotBendTheTrajectory)
+{
+  Corridor corridor;
+  corridor.tilted = {1, 4};  // of 6 pieces a side: 2 of 6 = 33%
+  corridor.tilt = 2.5 * M_PI / 180.0;
+  const double drift = 2e-4;
+  const CorridorResult off = runCorridor(corridor, false, drift);
+  const CorridorResult on = runCorridor(corridor, true, drift);
+  int down = 0;
+  for (const auto & s : on.states) {down += s.scale < 0.5 ? 1 : 0;}
+  std::cout << "tilted corridor end error: relations off " << off.end_error << " m, on " <<
+    on.end_error << " m (max " << off.max_error << " / " << on.max_error << "); added " <<
+    on.counts.added << ", rejected " << on.counts.rejected << ", pruned " << on.counts.pruned <<
+    ", kept down " << down << std::endl;
+  EXPECT_LT(on.end_error, off.end_error);
+  EXPECT_LT(on.max_error, 1.1 * off.max_error);
+  EXPECT_GT(on.counts.rejected + on.counts.pruned + down, 0);
 }
 
 }  // namespace

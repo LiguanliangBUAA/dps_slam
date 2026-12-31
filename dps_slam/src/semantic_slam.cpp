@@ -978,6 +978,45 @@ void SemanticSlam::visualizeMainGraph()
   visualization_msgs::msg::MarkerArray viz_edges_msg =
     generateVizEdgesMsg(optimizer_ptr_->main_graph);
   viz_main_markers_pub_->publish(viz_edges_msg);
+  if (optimizer_ptr_->relationsEnabled()) {
+    viz_main_markers_pub_->publish(generateVizRelationsMsg(optimizer_ptr_->main_graph));
+  }
+}
+
+// Module B: every relation edge of the main graph as a line between the middles of its walls'
+// observed extents; parallel blue, orthogonal green, coplanar orange, faded by its DCS scale.
+visualization_msgs::msg::MarkerArray SemanticSlam::generateVizRelationsMsg(
+  std::shared_ptr<GraphG2O> & _graph)
+{
+  visualization_msgs::msg::Marker m;
+  m.header.frame_id = earth_frame_;
+  m.ns = "relations";
+  m.id = 0;
+  m.type = visualization_msgs::msg::Marker::LINE_LIST;
+  m.pose.orientation.w = 1.0;
+  m.scale.x = 0.03;
+  for (const auto & r : _graph->relationStates()) {
+    std_msgs::msg::ColorRGBA c;
+    switch (r.type) {
+      case dps_slam::RelationType::kParallel: c.r = 0.2f; c.g = 0.4f; c.b = 1.0f; break;
+      case dps_slam::RelationType::kOrthogonal: c.r = 0.1f; c.g = 0.8f; c.b = 0.2f; break;
+      default: c.r = 1.0f; c.g = 0.55f; c.b = 0.0f; break;
+    }
+    c.a = static_cast<float>(0.2 + 0.8 * std::clamp(r.scale, 0.0, 1.0));
+    for (const Eigen::Vector3d * p : {&r.middle_a, &r.middle_b}) {
+      geometry_msgs::msg::Point q;
+      q.x = p->x();
+      q.y = p->y();
+      q.z = p->z();
+      m.points.push_back(q);
+      m.colors.push_back(c);
+    }
+  }
+  m.action = m.points.empty() ? visualization_msgs::msg::Marker::DELETE :
+    visualization_msgs::msg::Marker::ADD;
+  visualization_msgs::msg::MarkerArray out;
+  out.markers.push_back(m);
+  return out;
 }
 
 std::string SemanticSlam::labelOf(const std::string & _id, const std::string & _fallback) const
@@ -1208,6 +1247,18 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     "outlier_removal_enable", optimizer_params.outlier_removal_enable, false);
   this->get_parameter_or("outlier_chi2", optimizer_params.outlier_chi2, 16.3);
   this->get_parameter_or("outlier_streak", optimizer_params.outlier_streak, 3);
+  this->get_parameter_or("relations_enable", optimizer_params.relations_enable, false);
+  this->get_parameter_or(
+    "relation_types", optimizer_params.relation_types,
+    std::vector<std::string>{"parallel", "orthogonal", "coplanar"});
+  this->get_parameter_or("relation_angle_tol_deg", optimizer_params.relation_angle_tol_deg, 3.0);
+  this->get_parameter_or(
+    "relation_sigma_angle_deg", optimizer_params.relation_sigma_angle_deg, 1.0);
+  this->get_parameter_or("relation_sigma_dist_m", optimizer_params.relation_sigma_dist_m, 0.05);
+  this->get_parameter_or("relation_k_candidates", optimizer_params.relation_k_candidates, 5);
+  this->get_parameter_or("relation_coplanar_gap_m", optimizer_params.relation_coplanar_gap_m, 2.0);
+  this->get_parameter_or("relation_dcs_phi", optimizer_params.relation_dcs_phi, 1.0);
+  this->get_parameter_or("relation_prune_streak", optimizer_params.relation_prune_streak, 5);
   if (this->has_parameter("wall_vertical_prior_std_deg")) {
     optimizer_params.wall_vertical_prior_std_deg =
       this->get_parameter("wall_vertical_prior_std_deg").as_double();

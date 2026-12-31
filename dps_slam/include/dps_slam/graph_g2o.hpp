@@ -45,13 +45,17 @@
 #include <g2o/types/slam3d/types_slam3d.h>
 #include <g2o/types/slam3d/vertex_se3.h>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 #include "dps_slam/consistency_gate.hpp"
 #include "dps_slam/graph_edge_types.hpp"
 #include "dps_slam/graph_node_types.hpp"
+#include "dps_slam/relation_manager.hpp"
 #include "dps_slam/object_detection_types.hpp"
 #include "utils/general_utils.hpp"
 
@@ -135,6 +139,37 @@ public:
   int takeGatePruned();
   // Wall edges switched off since the last call (A3.4).
   std::vector<dps_slam::OutlierRecord> takeOutlierRecords();
+  // Module B, main graph only: after every optimization, relation edges (parallel, orthogonal,
+  // coplanar) between the walls that got edges since the last one and the nearest walls they
+  // share no keyframe with, tested against the marginals of that optimization; relation edges the
+  // DCS kernel keeps down are taken out (relation_manager.hpp).
+  void setRelations(const dps_slam::RelationConfig & _relations) {relations_ = _relations;}
+  std::vector<dps_slam::RelationRecord> takeRelationRecords();
+  int relationEdges() const {return static_cast<int>(relations_list_.size());}
+  // The relation edges in the graph, with their chi2 and DCS scale after the last optimization.
+  struct RelationState
+  {
+    std::string a, b;
+    dps_slam::RelationType type;
+    double chi2, scale;
+    Eigen::Vector3d middle_a, middle_b;  // of the walls' observed extents, map frame
+  };
+  std::vector<RelationState> relationStates() const
+  {
+    auto middle = [](const GraphNodePlane * _n) {
+        const auto & b = _n->getBoundary();
+        return b.size() >= 2 ? Eigen::Vector3d(0.5 * (b[0] + b[1])) : Eigen::Vector3d::Zero();
+      };
+    std::vector<RelationState> out;
+    for (const auto & r : relations_list_) {
+      out.push_back({r.a, r.b, r.type, r.chi2, r.scale, middle(r.node_a), middle(r.node_b)});
+    }
+    return out;
+  }
+  // Relations added, rejected by the chi2 test and pruned so far.
+  struct RelationCounts {int added = 0, rejected = 0, pruned = 0;};
+  const RelationCounts & relationCounts() const {return relation_counts_;}
+  double takeRelationsMs();
   std::shared_ptr<g2o::SparseOptimizer> graph_;  // g2o graph
 
   std::unordered_map<std::string, GraphNode *> obj_id2node_;
@@ -204,6 +239,38 @@ private:
   dps_slam::OutlierConfig outliers_;
   std::unordered_map<const g2o::OptimizableGraph::Edge *, int> outlier_streak_;
   std::vector<dps_slam::OutlierRecord> outlier_records_;
+  // Module B.
+  void proposeRelations();
+  // After an optimization: the DCS scale of every relation edge, and its streak under
+  // prune_scale. Those at prune_streak are removed at the start of the next optimization
+  // (removePrunedRelations()), before initializeOptimization() drops them from the active edges.
+  void pruneRelations();
+  void removePrunedRelations();
+  // Take out the relations of a plane about to be removed (its edges go with it).
+  void forgetRelations(const g2o::VertexPlane * _plane);
+  using PlanePair = std::pair<const g2o::VertexPlane *, const g2o::VertexPlane *>;
+  static PlanePair planePair(const g2o::VertexPlane * _a, const g2o::VertexPlane * _b)
+  {
+    return _a < _b ? PlanePair(_a, _b) : PlanePair(_b, _a);
+  }
+  struct Relation
+  {
+    PlanePair planes;
+    std::string a, b;  // node keys, for the records
+    const GraphNodePlane * node_a = nullptr, * node_b = nullptr;
+    dps_slam::RelationType type = dps_slam::RelationType::kNone;
+    g2o::OptimizableGraph::Edge * edge = nullptr;
+    bool optimized = false;  // has been through an optimization
+    int low_streak = 0;      // optimizations in a row with its DCS scale under prune_scale
+    double chi2 = 0.0, scale = 1.0;  // after the last optimization
+  };
+  dps_slam::RelationConfig relations_;
+  std::vector<Relation> relations_list_;
+  std::set<PlanePair> related_, blacklist_;
+  std::unordered_set<const g2o::VertexPlane *> relation_dirty_;  // walls with new edges
+  std::vector<dps_slam::RelationRecord> relation_records_;
+  RelationCounts relation_counts_;
+  double relations_ms_ = 0.0;
 };
 
 #endif  // AS2_SLAM__GRAPH_G2O_HPP_

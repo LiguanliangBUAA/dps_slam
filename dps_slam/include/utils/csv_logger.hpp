@@ -39,6 +39,7 @@
 
 #include "dps_slam/consistency_gate.hpp"
 #include "dps_slam/graph_health.hpp"
+#include "dps_slam/relation_manager.hpp"
 
 class CsvLogger
 {
@@ -54,6 +55,13 @@ public:
     health_file_ = fopen((output_dir + "/slam_health.csv").c_str(), "w");
     gate_file_ = fopen((output_dir + "/slam_gate.csv").c_str(), "w");
     outlier_file_ = fopen((output_dir + "/slam_outliers.csv").c_str(), "w");
+    relation_file_ = fopen((output_dir + "/slam_relations.csv").c_str(), "w");
+    if (relation_file_) {
+      // One row per relation decided on (module B): the two wall nodes, the type, added /
+      // rejected (chi2 test) / pruned (DCS), the error, d2 (pruned: the edge's chi2) and the
+      // DCS scale.
+      fprintf(relation_file_, "keyframe,a,b,type,status,e_angle_deg,e_dist_cm,d2,scale\n");
+    }
     if (outlier_file_) {
       // One row per wall edge switched off (A3.4): when, the keyframe it hangs on, its node,
       // its chi2 and error.
@@ -105,7 +113,8 @@ public:
         "wall_az_chi2,wall_el_chi2,wall_d_chi2,wall_az_rms_deg,wall_el_rms_deg,wall_d_rms_cm,"
         "wall_edge_chi2_p50,wall_edge_chi2_p90,wall_edge_chi2_max,wall_worst10_share,"
         "marginals_ms,gate_tested,gate_scaled,gate_rejected,gate_untested,gate_split,"
-        "gate_pruned,outliers_off\n");
+        "gate_pruned,outliers_off,relation_edges,relations_added,relations_rejected,"
+        "relations_pruned,relations_ms\n");
     }
   }
 
@@ -119,6 +128,7 @@ public:
     if (health_file_) { fclose(health_file_); }
     if (gate_file_) { fclose(gate_file_); }
     if (outlier_file_) { fclose(outlier_file_); }
+    if (relation_file_) { fclose(relation_file_); }
   }
 
   const std::string & outputDir() const {return output_dir_;}
@@ -229,9 +239,16 @@ public:
   void logHealth(
     int main_nodes, const dps_slam::GraphChi2 & before, const dps_slam::GraphChi2 & after,
     double marginals_ms = 0.0, const std::vector<dps_slam::GateRecord> & gated = {},
-    int untested = 0, int pruned = 0, int outliers = 0)
+    int untested = 0, int pruned = 0, int outliers = 0, int relation_edges = 0,
+    const std::vector<dps_slam::RelationRecord> & relations = {}, double relations_ms = 0.0)
   {
     if (!health_file_) { return; }
+    int added = 0, refused = 0, removed = 0;
+    for (const auto & r : relations) {
+      added += r.status == "added" ? 1 : 0;
+      refused += r.status == "rejected" ? 1 : 0;
+      removed += r.status == "pruned" ? 1 : 0;
+    }
     int scaled = 0, rejected = 0, split = 0;
     for (const auto & g : gated) {
       rejected += g.rejected ? 1 : 0;
@@ -240,7 +257,8 @@ public:
     }
     fprintf(health_file_,
       "%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%d,%d,%.6g,%d,%d,%.6g,%d,%d,%.6g,"
-      "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4g,%d,%d,%d,%d,%d,%d,%d\n",
+      "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4g,%d,%d,%d,%d,%d,%d,%d,"
+      "%d,%d,%d,%d,%.4g\n",
       health_counter_++, main_nodes, after.total.edges, after.total.dim,
       before.total.chi2, after.total.chi2, before.total.perDim(), after.total.perDim(),
       after.odometry.edges, after.odometry.dim, after.odometry.chi2,
@@ -251,7 +269,7 @@ public:
       after.wall_parts.rms(2) * 100.0, after.wall_parts.quantile(0.5), after.wall_parts.quantile(0.9),
       after.wall_parts.quantile(1.0), after.wall_parts.worstShare(0.1),
       marginals_ms, static_cast<int>(gated.size()), scaled, rejected, untested, split, pruned,
-      outliers);
+      outliers, relation_edges, added, refused, removed, relations_ms);
   }
 
   void logGate(const std::vector<dps_slam::GateRecord> & gated)
@@ -280,7 +298,20 @@ public:
     fflush(outlier_file_);
   }
 
+  void logRelations(const std::vector<dps_slam::RelationRecord> & relations)
+  {
+    if (!relation_file_ || relations.empty()) { return; }
+    const double deg = 180.0 / M_PI;
+    for (const auto & r : relations) {
+      fprintf(relation_file_, "%d,%s,%s,%s,%s,%.6g,%.6g,%.6g,%.4g\n",
+        r.keyframe, r.a.c_str(), r.b.c_str(), dps_slam::relationName(r.type), r.status.c_str(),
+        r.error_angle * deg, r.error_dist * 100.0, r.d2, r.scale);
+    }
+    fflush(relation_file_);
+  }
+
 private:
+  FILE * relation_file_ = nullptr;
   FILE * health_file_ = nullptr;
   FILE * gate_file_ = nullptr;
   FILE * outlier_file_ = nullptr;

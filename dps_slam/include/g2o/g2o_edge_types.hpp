@@ -473,6 +473,109 @@ public:
   bool write(std::ostream & os) const override {os << _measurement << " "; return os.good();}
 };
 
+// Wall relations (module B): hypotheses between two wall planes seen far apart, so that the
+// building's own straightness constrains the yaw the odometry accumulates in between.
+
+inline double wrapPi(const double _angle)
+{
+  return std::atan2(std::sin(_angle), std::cos(_angle));
+}
+
+// Angle from the horizontal direction of _n1 to that of _n2, in (-pi, pi]: the difference of
+// their azimuths. Only the horizontal components count, so a wall tipped by noise does not
+// change it (for vertical normals it equals atan2((n1 x n2)_z, n1 . n2)).
+inline double planeAzimuthDelta(const Eigen::Vector3d & _n1, const Eigen::Vector3d & _n2)
+{
+  return std::atan2(
+    _n1.x() * _n2.y() - _n1.y() * _n2.x(), _n1.x() * _n2.x() + _n1.y() * _n2.y());
+}
+
+// d(azimuth)/d(update) of a plane under g2o::Plane3D::oplus(): the update rotates the normal
+// about a frame whose x axis is the normal, so its azimuth moves by update[0] / cos(elevation)
+// and not at all with update[1] or update[2].
+inline Eigen::Matrix<double, 1, 3> planeAzimuthJacobian(const Eigen::Vector3d & _normal)
+{
+  const double c = std::max(std::cos(g2o::Plane3D::elevation(_normal)), 1e-6);
+  return Eigen::Matrix<double, 1, 3>(1.0 / c, 0.0, 0.0);
+}
+
+// Two walls parallel (offset 0 or pi, by the sense of their normals) or orthogonal
+// (offset +-pi/2): e = wrap_pi(delta - offset), delta = azimuth of n2 minus that of n1. The
+// measurement is the offset.
+class EdgePlaneParallel : public g2o::BaseBinaryEdge<1, double, g2o::VertexPlane, g2o::VertexPlane>
+{
+public:
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+  EdgePlaneParallel() {setMeasurement(0.0);}
+
+  void computeError() override
+  {
+    const auto * a = static_cast<const g2o::VertexPlane *>(_vertices[0]);
+    const auto * b = static_cast<const g2o::VertexPlane *>(_vertices[1]);
+    _error[0] = wrapPi(planeAzimuthDelta(a->estimate().normal(), b->estimate().normal()) - _measurement);
+  }
+
+  void linearizeOplus() override
+  {
+    const auto * a = static_cast<const g2o::VertexPlane *>(_vertices[0]);
+    const auto * b = static_cast<const g2o::VertexPlane *>(_vertices[1]);
+    _jacobianOplusXi = -planeAzimuthJacobian(a->estimate().normal());
+    _jacobianOplusXj = planeAzimuthJacobian(b->estimate().normal());
+  }
+
+  bool read(std::istream & is) override {is >> _measurement; return true;}
+  bool write(std::ostream & os) const override {os << _measurement << " "; return os.good();}
+};
+
+// Two walls on one plane (one wall split into two ids, or two pieces of it): e = [wrap_pi(delta
+// - offset), d1 - s d2], offset 0 (s = 1) when the normals point the same way, pi (s = -1) when
+// they are opposite: then n1 . x = d1 and -n1 . x = d2 are the same plane for d1 = -d2. The
+// measurement is (offset, s).
+class EdgePlaneCoplanar
+  : public g2o::BaseBinaryEdge<2, Eigen::Vector2d, g2o::VertexPlane, g2o::VertexPlane>
+{
+public:
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+  EdgePlaneCoplanar() {setMeasurement(Eigen::Vector2d(0.0, 1.0));}
+
+  // The edge for two normals as they are now: same sense or opposite.
+  void setSenseFrom(const Eigen::Vector3d & _n1, const Eigen::Vector3d & _n2)
+  {
+    const bool same = _n1.head<2>().dot(_n2.head<2>()) >= 0.0;
+    setMeasurement(Eigen::Vector2d(same ? 0.0 : M_PI, same ? 1.0 : -1.0));
+  }
+
+  void computeError() override
+  {
+    const auto * a = static_cast<const g2o::VertexPlane *>(_vertices[0]);
+    const auto * b = static_cast<const g2o::VertexPlane *>(_vertices[1]);
+    _error[0] = wrapPi(
+      planeAzimuthDelta(a->estimate().normal(), b->estimate().normal()) - _measurement[0]);
+    _error[1] = a->estimate().distance() - _measurement[1] * b->estimate().distance();
+  }
+
+  void linearizeOplus() override
+  {
+    const auto * a = static_cast<const g2o::VertexPlane *>(_vertices[0]);
+    const auto * b = static_cast<const g2o::VertexPlane *>(_vertices[1]);
+    _jacobianOplusXi.setZero();
+    _jacobianOplusXj.setZero();
+    _jacobianOplusXi.row(0) = -planeAzimuthJacobian(a->estimate().normal());
+    _jacobianOplusXj.row(0) = planeAzimuthJacobian(b->estimate().normal());
+    _jacobianOplusXi(1, 2) = 1.0;
+    _jacobianOplusXj(1, 2) = -_measurement[1];
+  }
+
+  bool read(std::istream & is) override {is >> _measurement[0] >> _measurement[1]; return true;}
+  bool write(std::ostream & os) const override
+  {
+    os << _measurement[0] << " " << _measurement[1] << " ";
+    return os.good();
+  }
+};
+
 }  // namespace g2o_custom
 
 #endif  // G2O__EDGE_TYPES_HPP_

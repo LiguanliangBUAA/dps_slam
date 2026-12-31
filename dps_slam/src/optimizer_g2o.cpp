@@ -36,6 +36,8 @@
  */
 
 #include "dps_slam/optimizer_g2o.hpp"
+
+#include <algorithm>
 #include <Eigen/src/Core/Matrix.h>
 #include <Eigen/src/Geometry/Transform.h>
 #include <memory>
@@ -450,6 +452,8 @@ bool OptimizerG2O::handleNewOdom(
     const int untested = main_graph->takeGateUntested();
     const int pruned = main_graph->takeGatePruned();
     const std::vector<dps_slam::OutlierRecord> outliers = main_graph->takeOutlierRecords();
+    const std::vector<dps_slam::RelationRecord> relations = main_graph->takeRelationRecords();
+    const double relations_ms = main_graph->takeRelationsMs();
     gate_counts_.untested += untested;
     gate_counts_.pruned += pruned;
     gate_counts_.outliers += static_cast<int>(outliers.size());
@@ -476,9 +480,11 @@ bool OptimizerG2O::handleNewOdom(
       csv_logger_->logHealth(
         static_cast<int>(main_graph->graph_->vertices().size()),
         health_before, dps_slam::graphChi2(*main_graph->graph_), gate_ms, gated, untested,
-        pruned, static_cast<int>(outliers.size()));
+        pruned, static_cast<int>(outliers.size()), main_graph->relationEdges(), relations,
+        relations_ms);
       csv_logger_->logGate(gated);
       csv_logger_->logOutliers(outliers);
+      csv_logger_->logRelations(relations);
     }
   }
 
@@ -613,6 +619,28 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   outliers_.chi2 = _params.outlier_chi2;
   outliers_.streak = _params.outlier_streak;
   main_graph->setOutlierRemoval(outliers_);
+  relations_.enable = _params.relations_enable;
+  {
+    auto has = [&](const char * _t) {
+        return std::find(_params.relation_types.begin(), _params.relation_types.end(), _t) !=
+               _params.relation_types.end();
+      };
+    relations_.parallel = has("parallel");
+    relations_.orthogonal = has("orthogonal");
+    relations_.coplanar = has("coplanar");
+  }
+  relations_.angle_tol = _params.relation_angle_tol_deg * M_PI / 180.0;
+  relations_.sigma_angle = _params.relation_sigma_angle_deg * M_PI / 180.0;
+  relations_.sigma_dist = _params.relation_sigma_dist_m;
+  relations_.k_candidates = _params.relation_k_candidates;
+  relations_.coplanar_gap = _params.relation_coplanar_gap_m;
+  relations_.dcs_phi = _params.relation_dcs_phi;
+  relations_.prune_streak = _params.relation_prune_streak;
+  main_graph->setRelations(relations_);  // main graph only
+  if (relations_.enable && _params.wall_manhattan_prior_std_deg > 0.0) {
+    WARN("relations_enable and wall_manhattan_prior_std_deg both on: the Manhattan prior already "
+      "pulls every wall to the grid, and relation edges then count the same assumption twice");
+  }
   main_graph->setGate(gate_);  // never the temp graph's raw observations
   restrict_map_odom_correction_to_xy_yaw_ = _params.restrict_map_odom_correction_to_xy_yaw;
   level_keyframes_to_odometry_ = _params.level_keyframes_to_odometry;
@@ -657,6 +685,12 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     ", gate_split_confirm_keyframes: " << gate_.split_confirm_keyframes);
   PARAM("outlier_removal_enable: " << outliers_.enable << ", outlier_chi2: " << outliers_.chi2 <<
     ", outlier_streak: " << outliers_.streak);
+  PARAM("relations_enable: " << relations_.enable << " (parallel " << relations_.parallel <<
+    ", orthogonal " << relations_.orthogonal << ", coplanar " << relations_.coplanar <<
+    "), angle_tol_deg: " << relations_.angle_tol * 180.0 / M_PI << ", sigma_angle_deg: " <<
+    relations_.sigma_angle * 180.0 / M_PI << ", sigma_dist_m: " << relations_.sigma_dist <<
+    ", k: " << relations_.k_candidates << ", coplanar_gap_m: " << relations_.coplanar_gap <<
+    ", dcs_phi: " << relations_.dcs_phi << ", prune_streak: " << relations_.prune_streak);
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));

@@ -107,6 +107,16 @@ struct OptimizerG2OParameters
   bool outlier_removal_enable = false;
   double outlier_chi2 = 16.3;
   int outlier_streak = 3;
+  // Module B: relation edges between walls (main graph only, relation_manager.hpp).
+  bool relations_enable = false;
+  std::vector<std::string> relation_types = {"parallel", "orthogonal", "coplanar"};
+  double relation_angle_tol_deg = 3.0;
+  double relation_sigma_angle_deg = 1.0;
+  double relation_sigma_dist_m = 0.05;
+  int relation_k_candidates = 5;
+  double relation_coplanar_gap_m = 2.0;
+  double relation_dcs_phi = 1.0;
+  int relation_prune_streak = 5;
   // Std (deg) of a prior keeping every wall (plane) landmark vertical; <= 0 disables it.
   double wall_vertical_prior_std_deg = 0.0;
   double wall_manhattan_prior_std_deg = 0.0;
@@ -130,6 +140,7 @@ public:
     int tested = 0, scaled = 0, rejected = 0, untested = 0, split = 0, pruned = 0, outliers = 0;
   };
   const GateCounts & gateCounts() const {return gate_counts_;}
+  bool relationsEnabled() const {return relations_.enable;}
   std::shared_ptr<GraphG2O> main_graph;
   std::shared_ptr<GraphG2O> temp_graph;
   std::mutex graph_mutex_;
@@ -221,6 +232,7 @@ private:
   bool plane_merge_covariance_transform_ = true;
   dps_slam::GateConfig gate_;
   dps_slam::OutlierConfig outliers_;
+  dps_slam::RelationConfig relations_;
   GateCounts gate_counts_;
   double marginals_ms_ = 0.0;  // of the last merge, for its keyframe's health row
   size_t odom_without_drift_ = 0;  // drift_full: odometry that came without a P_drift

@@ -175,6 +175,7 @@ bool GraphG2O::optimizeGraph()
   marginal_keyframe_ = nullptr;
   optimized_keyframe_ = nullptr;
   if (gate_.enable) {pruneSplitNodes();}
+  if (relations_.enable) {removePrunedRelations();}
   const int num_iterations = 100;
   // INFO_GRAPH("--- optimizing graph ---");
   INFO_GRAPH("nodes: " << graph_->vertices().size() << "   edges: " << graph_->edges().size());
@@ -213,6 +214,14 @@ bool GraphG2O::optimizeGraph()
     return false;
   }
   optimized_keyframe_ = last_odom_node_;
+  if (relations_.enable) {
+    // On this optimization's Hessian: before anything changes the graph.
+    const auto start = std::chrono::steady_clock::now();
+    proposeRelations();
+    pruneRelations();
+    relations_ms_ += std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count();
+  }
   DEBUG_LOG_DURATION_GRAPH
   return true;
 }
@@ -332,6 +341,11 @@ void GraphG2O::addEdge(GraphEdge & _edge)
     return;
   }
   graph_edges_.emplace_back(&_edge);
+  if (relations_.enable) {
+    if (auto * wall = dynamic_cast<GraphEdgeSE3Plane *>(&_edge)) {
+      relation_dirty_.insert(static_cast<const g2o::VertexPlane *>(wall->getEdgeSE3Plane()->vertex(1)));
+    }
+  }
 }
 
 void GraphG2O::addNewKeyframe(
@@ -600,6 +614,7 @@ void GraphG2O::pruneSplitNodes()
     for (auto * e : vertex->edges()) {
       outlier_streak_.erase(static_cast<g2o::OptimizableGraph::Edge *>(e));
     }
+    forgetRelations(vertex);
     graph_edges_.erase(
       std::remove(graph_edges_.begin(), graph_edges_.end(), split.first_edge), graph_edges_.end());
     graph_nodes_.erase(
@@ -729,6 +744,275 @@ double GraphG2O::cacheMarginals(const std::vector<std::string> & _ids)
     plane_marginals_[plane.first] = m;
   }
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+void GraphG2O::forgetRelations(const g2o::VertexPlane * _plane)
+{
+  relation_dirty_.erase(_plane);
+  for (auto it = blacklist_.begin(); it != blacklist_.end(); ) {
+    it = (it->first == _plane || it->second == _plane) ? blacklist_.erase(it) : std::next(it);
+  }
+  relations_list_.erase(
+    std::remove_if(relations_list_.begin(), relations_list_.end(),
+    [&](const Relation & r) {
+      const bool mine = r.planes.first == _plane || r.planes.second == _plane;
+      if (mine) {related_.erase(r.planes);}
+      return mine;  // the edge is the graph's: removeVertex() deletes it
+    }), relations_list_.end());
+}
+
+void GraphG2O::proposeRelations()
+{
+  if (relation_dirty_.empty()) {return;}
+  // The walls in the graph with a Hessian block (not new since the optimization), and not an
+  // unconfirmed split (it may be taken out).
+  struct Wall
+  {
+    std::string key;
+    GraphNodePlane * node = nullptr;
+    int index = -1;
+    std::set<const g2o::HyperGraph::Vertex *> keyframes;  // O_k: the keyframes it has edges to
+    Eigen::Vector3d middle = Eigen::Vector3d::Zero();
+    bool has_middle = false;
+  };
+  // In key order, as the dirty walls and candidates below: edge ids, and so the optimization,
+  // must not depend on where the vertices happen to be in memory.
+  std::vector<Wall> list;
+  for (const auto & object : obj_id2node_) {
+    auto * plane = dynamic_cast<GraphNodePlane *>(object.second);
+    if (!plane || unconfirmed_splits_.count(object.first)) {continue;}
+    const g2o::VertexPlane * v = plane->getVertexPlane();
+    if (v->hessianIndex() < 0) {continue;}
+    Wall w;
+    w.key = object.first;
+    w.node = plane;
+    w.index = v->hessianIndex();
+    for (auto * e : v->edges()) {
+      auto * edge = dynamic_cast<g2o_custom::EdgeSE3Plane3D *>(e);
+      if (edge && edge->level() == 0) {w.keyframes.insert(edge->vertex(0));}
+    }
+    const auto & boundary = plane->getBoundary();
+    if (boundary.size() >= 2) {
+      w.middle = 0.5 * (boundary[0] + boundary[1]);
+      w.has_middle = true;
+    }
+    list.push_back(w);
+  }
+  std::sort(list.begin(), list.end(), [](const Wall & a, const Wall & b) {return a.key < b.key;});
+  std::unordered_map<const g2o::VertexPlane *, Wall> walls;
+  for (const auto & w : list) {walls[w.node->getVertexPlane()] = w;}
+
+  // Candidates of each dirty wall: the k nearest walls it shares no keyframe with.
+  std::vector<PlanePair> pairs;
+  std::set<PlanePair> queued;
+  for (const auto & k : list) {
+    const g2o::VertexPlane * kv = k.node->getVertexPlane();
+    if (!relation_dirty_.erase(kv)) {continue;}  // the rest stay dirty: no Hessian block yet
+    if (!k.has_middle) {continue;}
+    std::vector<std::pair<double, const Wall *>> near;
+    for (const auto & j : list) {
+      const g2o::VertexPlane * jv = j.node->getVertexPlane();
+      if (jv == kv || !j.has_middle) {continue;}
+      bool shared = false;
+      for (const auto * kf : k.keyframes) {
+        if (j.keyframes.count(kf)) {shared = true; break;}
+      }
+      if (shared) {continue;}
+      near.emplace_back((j.middle - k.middle).norm(), &j);
+    }
+    const size_t n = std::min(near.size(), static_cast<size_t>(std::max(relations_.k_candidates, 0)));
+    std::partial_sort(near.begin(), near.begin() + n, near.end(),
+      [](const auto & a, const auto & b) {
+        return a.first < b.first || (a.first == b.first && a.second->key < b.second->key);
+      });
+    // The k nearest first, then those not related yet: a wall seen again does not reach further
+    // out each time, so it proposes at most k relations (others may propose more to it).
+    for (size_t i = 0; i < n; ++i) {
+      // The sets hold pairs in pointer order (planePair()); the edge's vertices go in key order.
+      const g2o::VertexPlane * jv = near[i].second->node->getVertexPlane();
+      const PlanePair key = planePair(kv, jv);
+      if (related_.count(key) || blacklist_.count(key) || queued.count(key)) {continue;}
+      queued.insert(key);
+      pairs.push_back(k.key < near[i].second->key ? PlanePair(kv, jv) : PlanePair(jv, kv));
+    }
+  }
+  if (pairs.empty()) {return;}
+
+  // Classify first: only the pairs that look related need marginals.
+  struct Hypothesis
+  {
+    PlanePair pair;
+    dps_slam::RelationClass cls;
+  };
+  std::vector<Hypothesis> hypotheses;
+  for (const auto & pair : pairs) {
+    const Wall & a = walls[pair.first];
+    const Wall & b = walls[pair.second];
+    const g2o::Plane3D pa = pair.first->estimate(), pb = pair.second->estimate();
+    Eigen::Vector3d along = pa.normal().cross(Eigen::Vector3d::UnitZ());
+    const double gap = along.norm() > 1e-6 ?
+      dps_slam::alongWallGap(a.node->getBoundary(), b.node->getBoundary(), along.normalized()) :
+      std::numeric_limits<double>::infinity();
+    // The coplanar distance test uses sigma_rel only here; the chi2 test below adds the walls'.
+    const dps_slam::RelationClass cls = dps_slam::classifyRelation(
+      pa.normal(), pa.distance(), pb.normal(), pb.distance(), gap, relations_.sigma_dist,
+      relations_);
+    if (cls.type != dps_slam::RelationType::kNone) {hypotheses.push_back({pair, cls});}
+  }
+  if (hypotheses.empty()) {return;}
+
+  std::vector<std::pair<int, int>> blocks;
+  std::set<int> diagonal;
+  for (const auto & h : hypotheses) {
+    const int ia = walls[h.pair.first].index, ib = walls[h.pair.second].index;
+    diagonal.insert(ia);
+    diagonal.insert(ib);
+    blocks.emplace_back(std::min(ia, ib), std::max(ia, ib));
+  }
+  for (int i : diagonal) {blocks.emplace_back(i, i);}
+  g2o::SparseBlockMatrix<Eigen::MatrixXd> spinv;
+  if (!graph_->computeMarginals(spinv, blocks)) {
+    WARN_GRAPH("computeMarginals failed: no relations this time");
+    return;
+  }
+  const int keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
+  for (const auto & h : hypotheses) {
+    const Wall & a = walls[h.pair.first];
+    const Wall & b = walls[h.pair.second];
+    if (!spinv.block(a.index, a.index) || !spinv.block(b.index, b.index)) {continue;}
+    const Eigen::Matrix3d sa = *spinv.block(a.index, a.index);
+    const Eigen::Matrix3d sb = *spinv.block(b.index, b.index);
+    Eigen::Matrix3d sab = Eigen::Matrix3d::Zero();  // cov(a, b)
+    if (a.index < b.index && spinv.block(a.index, b.index)) {sab = *spinv.block(a.index, b.index);}
+    if (a.index > b.index && spinv.block(b.index, a.index)) {sab = spinv.block(b.index, a.index)->transpose();}
+    const Eigen::Vector3d na = h.pair.first->estimate().normal();
+    const Eigen::Vector3d nb = h.pair.second->estimate().normal();
+    const double sa2 = relations_.sigma_angle * relations_.sigma_angle;
+    const double sd2 = relations_.sigma_dist * relations_.sigma_dist;
+
+    dps_slam::RelationRecord r;
+    r.keyframe = keyframe;
+    r.a = a.key;
+    r.b = b.key;
+    r.type = h.cls.type;
+    g2o::OptimizableGraph::Edge * edge = nullptr;
+    bool accept = false;
+    if (h.cls.type == dps_slam::RelationType::kCoplanar) {
+      auto * e = new g2o_custom::EdgePlaneCoplanar();
+      e->setMeasurement(Eigen::Vector2d(h.cls.offset, h.cls.sense));
+      e->setVertex(0, const_cast<g2o::VertexPlane *>(h.pair.first));
+      e->setVertex(1, const_cast<g2o::VertexPlane *>(h.pair.second));
+      e->computeError();
+      Eigen::Matrix<double, 2, 3> ja = Eigen::Matrix<double, 2, 3>::Zero(), jb = ja;
+      ja.row(0) = -g2o_custom::planeAzimuthJacobian(na);
+      jb.row(0) = g2o_custom::planeAzimuthJacobian(nb);
+      ja(1, 2) = 1.0;
+      jb(1, 2) = -h.cls.sense;
+      const Eigen::Vector2d err = e->error();
+      r.error_angle = err(0);
+      r.error_dist = err(1);
+      r.d2 = dps_slam::relationD2<2>(err, ja, jb, sa, sb, sab, Eigen::Vector2d(sa2, sd2).asDiagonal());
+      accept = r.d2 < relations_.chi2_2;
+      e->setInformation(Eigen::Vector2d(1.0 / sa2, 1.0 / sd2).asDiagonal());
+      edge = e;
+    } else {
+      auto * e = new g2o_custom::EdgePlaneParallel();
+      e->setMeasurement(h.cls.offset);
+      e->setVertex(0, const_cast<g2o::VertexPlane *>(h.pair.first));
+      e->setVertex(1, const_cast<g2o::VertexPlane *>(h.pair.second));
+      e->computeError();
+      const Eigen::Matrix<double, 1, 3> ja = -g2o_custom::planeAzimuthJacobian(na);
+      const Eigen::Matrix<double, 1, 3> jb = g2o_custom::planeAzimuthJacobian(nb);
+      const Eigen::Matrix<double, 1, 1> err(e->error()[0]);
+      r.error_angle = err(0);
+      r.d2 = dps_slam::relationD2<1>(err, ja, jb, sa, sb, sab, Eigen::Matrix<double, 1, 1>(sa2));
+      accept = r.d2 < relations_.chi2_1;
+      e->setInformation(Eigen::Matrix<double, 1, 1>(1.0 / sa2));
+      edge = e;
+    }
+    if (!accept) {
+      // Tried again when either wall is seen anew (it is among the same k nearest).
+      delete edge;
+      r.status = "rejected";
+      relation_records_.push_back(r);
+      ++relation_counts_.rejected;
+      continue;
+    }
+    edge->setId(n_edges_++);
+    auto * dcs = new g2o::RobustKernelDCS();
+    dcs->setDelta(relations_.dcs_phi);
+    edge->setRobustKernel(dcs);
+    if (!graph_->addEdge(edge)) {
+      delete edge;
+      continue;
+    }
+    Relation rel;
+    rel.planes = planePair(h.pair.first, h.pair.second);
+    rel.a = a.key;
+    rel.b = b.key;
+    rel.node_a = a.node;
+    rel.node_b = b.node;
+    rel.type = h.cls.type;
+    rel.edge = edge;
+    relations_list_.push_back(rel);
+    related_.insert(rel.planes);
+    r.status = "added";
+    relation_records_.push_back(r);
+    ++relation_counts_.added;
+  }
+}
+
+void GraphG2O::pruneRelations()
+{
+  for (auto & rel : relations_list_) {
+    if (!rel.optimized) {  // added after this optimization
+      rel.optimized = true;
+      continue;
+    }
+    rel.edge->computeError();
+    rel.chi2 = rel.edge->chi2();  // of its information: no kernel
+    rel.scale = dps_slam::dcsScale(rel.chi2, relations_.dcs_phi);
+    rel.low_streak = rel.scale < relations_.prune_scale ? rel.low_streak + 1 : 0;
+  }
+}
+
+void GraphG2O::removePrunedRelations()
+{
+  // Before initializeOptimization(): the optimizer's active edges still hold the edge until then.
+  const int keyframe = static_cast<int>(odom_keyframes_.size()) - 1;
+  for (auto it = relations_list_.begin(); it != relations_list_.end(); ) {
+    if (it->low_streak < relations_.prune_streak) {++it; continue;}
+    dps_slam::RelationRecord r;
+    r.keyframe = keyframe;
+    r.a = it->a;
+    r.b = it->b;
+    r.type = it->type;
+    r.status = "pruned";
+    ++relation_counts_.pruned;
+    r.error_angle = it->edge->errorData()[0];
+    if (it->edge->dimension() > 1) {r.error_dist = it->edge->errorData()[1];}
+    r.d2 = it->chi2;
+    r.scale = it->scale;
+    relation_records_.push_back(r);
+    blacklist_.insert(it->planes);
+    related_.erase(it->planes);
+    graph_->removeEdge(it->edge);  // deletes it
+    it = relations_list_.erase(it);
+  }
+}
+
+std::vector<dps_slam::RelationRecord> GraphG2O::takeRelationRecords()
+{
+  std::vector<dps_slam::RelationRecord> out;
+  out.swap(relation_records_);
+  return out;
+}
+
+double GraphG2O::takeRelationsMs()
+{
+  const double ms = relations_ms_;
+  relations_ms_ = 0.0;
+  return ms;
 }
 
 std::vector<dps_slam::GateRecord> GraphG2O::takeGateRecords()
