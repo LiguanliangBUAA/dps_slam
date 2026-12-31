@@ -107,6 +107,9 @@ struct OptimizerG2OParameters
   bool outlier_removal_enable = false;
   double outlier_chi2 = 16.3;
   int outlier_streak = 3;
+  // Main graph: stop an optimization when an iteration gains less than this share of the robust
+  // chi2 (<= 0: g2o's own stop and the 100-iteration cap only).
+  double optimizer_gain_threshold = 0.0;
   // A3.7: floor (std) of a merged wall edge's azimuth and distance; <= 0: none.
   double wall_merge_azimuth_floor_deg = 0.0;
   double wall_merge_distance_floor_m = 0.0;

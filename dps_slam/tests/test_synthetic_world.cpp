@@ -97,6 +97,54 @@ TEST(SyntheticWorld, WallsCorrectYawDrift)
             << " m; chi2/dim " << run.health().total.perDim() << std::endl;
 }
 
+// A3.7: a floor on the merged wall edges' distance std (3-4 cm on the lab bag, where odometry hardly
+// drifts) must leave the walls able to take real drift out.
+TEST(SyntheticWorld, WallsCorrectYawDriftWithDistanceFloor)
+{
+  const auto odom = synth::withYawDrift(kTruth, 2e-3);
+  for (double floor : {0.0, 0.03, 0.04}) {
+    OptimizerG2OParameters params = synth::realParameters();
+    params.wall_merge_distance_floor_m = floor;
+    synth::Run run(params);
+    run.drive(kTruth, odom, kRoom, {0.005, 0.005, 0.01});
+    const Matched kf = matchKeyframes(run, kTruth, odom);
+    const double raw_error = maxPositionError(kf.raw, kf.truth);
+    const double slam_error = maxPositionError(kf.slam, kf.truth);
+    std::cout << "distance floor " << floor << " m: max keyframe error odometry " << raw_error <<
+      " m, slam " << slam_error << " m" << std::endl;
+    EXPECT_LT(slam_error, 0.25 * raw_error) << floor;
+  }
+}
+
+// optimizer_gain_threshold stops LM early: fewer iterations, the drift still taken out.
+TEST(SyntheticWorld, GainThresholdStopsEarly)
+{
+  const auto odom = synth::withYawDrift(kTruth, 2e-3);
+  double error[2];
+  long iterations[2];
+  for (int k = 0; k < 2; ++k) {
+    OptimizerG2OParameters params = synth::realParameters();
+    params.optimizer_gain_threshold = k ? 1e-3 : 0.0;
+    synth::Run run(params);
+    iterations[k] = 0;
+    for (size_t i = 0; i < kTruth.size(); ++i) {
+      if (run.odometry(odom[i])) {iterations[k] += run.optimizer().main_graph->lastIterations();}
+      std::vector<std::pair<std::string, g2o::Plane3D>> seen;
+      for (const auto & w : kRoom) {
+        const g2o::Plane3D body = kTruth[i].inverse() * w.plane;
+        if (std::abs(body.distance()) <= 8.0) {seen.emplace_back(w.id, body);}
+      }
+      run.detections(seen);
+    }
+    const Matched kf = matchKeyframes(run, kTruth, odom);
+    error[k] = maxPositionError(kf.slam, kf.truth);
+  }
+  std::cout << "gain threshold off: " << iterations[0] << " iterations, max error " << error[0] <<
+    " m; 1e-3: " << iterations[1] << ", " << error[1] << " m" << std::endl;
+  EXPECT_LT(iterations[1], iterations[0]);
+  EXPECT_LT(error[1], error[0] + 0.02);
+}
+
 TEST(SyntheticWorld, RunsAreBitForBitRepeatable)
 {
   const auto odom = synth::withYawDrift(kTruth, 2e-3);

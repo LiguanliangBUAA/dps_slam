@@ -1251,6 +1251,8 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     "wall_merge_azimuth_floor_deg", optimizer_params.wall_merge_azimuth_floor_deg, 0.0);
   this->get_parameter_or(
     "wall_merge_distance_floor_m", optimizer_params.wall_merge_distance_floor_m, 0.0);
+  this->get_parameter_or(
+    "optimizer_gain_threshold", optimizer_params.optimizer_gain_threshold, 0.0);
   this->get_parameter_or("relations_enable", optimizer_params.relations_enable, false);
   this->get_parameter_or(
     "relation_types", optimizer_params.relation_types,

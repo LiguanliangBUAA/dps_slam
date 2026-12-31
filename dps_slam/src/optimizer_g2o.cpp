@@ -492,7 +492,8 @@ bool OptimizerG2O::handleNewOdom(
         static_cast<int>(main_graph->graph_->vertices().size()),
         health_before, dps_slam::graphChi2(*main_graph->graph_), gate_ms, gated, untested,
         pruned, static_cast<int>(outliers.size()), main_graph->relationEdges(), relations,
-        relations_ms);
+        relations_ms, main_graph->lastIterations(), main_graph->lastIterationsAgain(),
+        main_graph->lastG2oMs());
       csv_logger_->logGate(gated);
       csv_logger_->logOutliers(outliers);
       csv_logger_->logRelations(relations);
@@ -649,6 +650,8 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   relations_.dcs_phi = _params.relation_dcs_phi;
   relations_.prune_streak = _params.relation_prune_streak;
   main_graph->setRelations(relations_);  // main graph only
+  main_graph->setGainThreshold(_params.optimizer_gain_threshold);
+  PARAM("optimizer_gain_threshold: " << _params.optimizer_gain_threshold);
   wall_merge_azimuth_floor_rad_ = _params.wall_merge_azimuth_floor_deg * M_PI / 180.0;
   wall_merge_distance_floor_ = _params.wall_merge_distance_floor_m;
   if (relations_.enable && _params.wall_manhattan_prior_std_deg > 0.0) {

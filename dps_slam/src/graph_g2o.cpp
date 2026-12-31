@@ -197,13 +197,17 @@ bool GraphG2O::optimizeGraph()
     // return false;
   }
   // std::cout << "Start optimization" << std::endl;
-  graph_->optimize(num_iterations);
+  const auto g2o_start = std::chrono::steady_clock::now();
+  last_iterations_ = graph_->optimize(num_iterations);
+  last_iterations_again_ = 0;
   if (outliers_.enable && switchOffOutliers()) {
     // Without them: the estimate, and the Hessian the gate's marginals come from.
     graph_->initializeOptimization();
     graph_->computeActiveErrors();
-    graph_->optimize(num_iterations);
+    last_iterations_again_ = graph_->optimize(num_iterations);
   }
+  last_g2o_ms_ = std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - g2o_start).count();
   // int iterations = graph_->optimize(num_iterations);
   // FLAG_GRAPH("Optimization done");
   // std::cout << "iterations: " << iterations << " / " << num_iterations << std::endl;
@@ -309,6 +313,23 @@ void GraphG2O::setWallManhattanPrior(
 void GraphG2O::setWallVerticalPriorStd(double _std_rad)
 {
   wall_vertical_prior_std_rad_ = _std_rad;
+}
+
+void GraphG2O::setGainThreshold(double _threshold)
+{
+  if (_threshold <= 0.0) {
+    if (terminate_action_) {
+      graph_->removePostIterationAction(terminate_action_);
+      delete terminate_action_;
+      terminate_action_ = nullptr;
+    }
+    return;
+  }
+  if (!terminate_action_) {
+    terminate_action_ = new g2o::SparseOptimizerTerminateAction();
+    graph_->addPostIterationAction(terminate_action_);
+  }
+  terminate_action_->setGainThreshold(_threshold);
 }
 
 void GraphG2O::addEdge(GraphEdge & _edge)

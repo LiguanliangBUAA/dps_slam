@@ -114,7 +114,7 @@ public:
         "wall_edge_chi2_p50,wall_edge_chi2_p90,wall_edge_chi2_max,wall_worst10_share,"
         "marginals_ms,gate_tested,gate_scaled,gate_rejected,gate_untested,gate_split,"
         "gate_pruned,outliers_off,relation_edges,relations_added,relations_rejected,"
-        "relations_pruned,relations_ms\n");
+        "relations_pruned,relations_ms,iterations,iterations_again,g2o_ms\n");
     }
   }
 
@@ -240,7 +240,8 @@ public:
     int main_nodes, const dps_slam::GraphChi2 & before, const dps_slam::GraphChi2 & after,
     double marginals_ms = 0.0, const std::vector<dps_slam::GateRecord> & gated = {},
     int untested = 0, int pruned = 0, int outliers = 0, int relation_edges = 0,
-    const std::vector<dps_slam::RelationRecord> & relations = {}, double relations_ms = 0.0)
+    const std::vector<dps_slam::RelationRecord> & relations = {}, double relations_ms = 0.0,
+    int iterations = 0, int iterations_again = 0, double g2o_ms = 0.0)
   {
     if (!health_file_) { return; }
     int added = 0, refused = 0, removed = 0;
@@ -258,7 +259,7 @@ public:
     fprintf(health_file_,
       "%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%d,%d,%.6g,%d,%d,%.6g,%d,%d,%.6g,"
       "%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4g,%d,%d,%d,%d,%d,%d,%d,"
-      "%d,%d,%d,%d,%.4g\n",
+      "%d,%d,%d,%d,%.4g,%d,%d,%.4g\n",
       health_counter_++, main_nodes, after.total.edges, after.total.dim,
       before.total.chi2, after.total.chi2, before.total.perDim(), after.total.perDim(),
       after.odometry.edges, after.odometry.dim, after.odometry.chi2,
@@ -269,7 +270,8 @@ public:
       after.wall_parts.rms(2) * 100.0, after.wall_parts.quantile(0.5), after.wall_parts.quantile(0.9),
       after.wall_parts.quantile(1.0), after.wall_parts.worstShare(0.1),
       marginals_ms, static_cast<int>(gated.size()), scaled, rejected, untested, split, pruned,
-      outliers, relation_edges, added, refused, removed, relations_ms);
+      outliers, relation_edges, added, refused, removed, relations_ms, iterations, iterations_again,
+      g2o_ms);
   }
 
   void logGate(const std::vector<dps_slam::GateRecord> & gated)

@@ -42,6 +42,7 @@
 
 #include <g2o/core/optimizable_graph.h>
 #include <g2o/core/sparse_optimizer.h>
+#include <g2o/core/sparse_optimizer_terminate_action.h>
 #include <g2o/types/slam3d/types_slam3d.h>
 #include <g2o/types/slam3d/vertex_se3.h>
 #include <memory>
@@ -76,7 +77,11 @@ class GraphG2O
 {
 public:
   explicit GraphG2O(std::string _name);
-  ~GraphG2O() {}
+  ~GraphG2O()
+  {
+    if (terminate_action_ && graph_) {graph_->removePostIterationAction(terminate_action_);}
+    delete terminate_action_;
+  }
 
   std::string getName();
   std::vector<GraphNode *> getNodes();
@@ -126,6 +131,10 @@ public:
   // edge's information down or leaves the edge out (consistency_gate.hpp).
   void setGate(const dps_slam::GateConfig & _gate) {gate_ = _gate;}
   void setOutlierRemoval(const dps_slam::OutlierConfig & _outliers) {outliers_ = _outliers;}
+  // Stop an optimization once an iteration lowers the robust chi2 by less than this share of it
+  // (g2o::SparseOptimizerTerminateAction); <= 0: only g2o's own stop (LM out of progress) and the
+  // 100-iteration cap. Relation edges' DCS kernels otherwise keep LM creeping to the cap.
+  void setGainThreshold(double _threshold);
   // Before merging the walls _ids into the graph, after addNewKeyframe(): the marginal
   // covariances of the keyframe the last optimizeGraph() ended at and of every node of these
   // walls (split ones too), with the keyframe-plane cross blocks, in one computeMarginals() of
@@ -170,6 +179,11 @@ public:
   struct RelationCounts {int added = 0, rejected = 0, pruned = 0;};
   const RelationCounts & relationCounts() const {return relation_counts_;}
   double takeRelationsMs();
+  // Of the last optimizeGraph(): g2o iterations of the optimization and of the one after outliers
+  // were switched off (0: none), and the time spent in g2o's optimize() for both.
+  int lastIterations() const {return last_iterations_;}
+  int lastIterationsAgain() const {return last_iterations_again_;}
+  double lastG2oMs() const {return last_g2o_ms_;}
   std::shared_ptr<g2o::SparseOptimizer> graph_;  // g2o graph
 
   std::unordered_map<std::string, GraphNode *> obj_id2node_;
@@ -271,6 +285,9 @@ private:
   std::vector<dps_slam::RelationRecord> relation_records_;
   RelationCounts relation_counts_;
   double relations_ms_ = 0.0;
+  int last_iterations_ = 0, last_iterations_again_ = 0;
+  g2o::SparseOptimizerTerminateAction * terminate_action_ = nullptr;  // ours: g2o does not delete actions
+  double last_g2o_ms_ = 0.0;
 };
 
 #endif  // AS2_SLAM__GRAPH_G2O_HPP_
