@@ -92,6 +92,13 @@ struct GateConfig
   // A split node still on the one edge it started from this many keyframes later is taken out
   // of the graph: one observation of it adds nothing but clutter. <= 0: kept.
   int split_confirm_keyframes = 10;
+  // Loop closure: a wall whose last edge is this many keyframes back or more is being revisited,
+  // and for the next revisit_window keyframes (or until an observation passes the gate) its
+  // observations are never rejected, only scaled down, nor split off. Its marginals come from an
+  // odometry chain whose covariance misses any drift bias, so a correct closure can be far past
+  // reject; the scaled edges close the loop gradually. <= 0: off.
+  int revisit_keyframes = 0;
+  int revisit_window = 20;
 };
 
 // A3.4: after each optimization, a wall edge whose chi2 is over chi2 that many optimizations in
@@ -122,6 +129,7 @@ struct GateRecord
   double d2 = 0.0;
   double scale = 1.0;
   bool rejected = false;
+  bool revisit = false;  // past reject, kept (scaled) as a loop closure
   Eigen::Vector3d error = Eigen::Vector3d::Zero();
   Eigen::Vector3d S_diag = Eigen::Vector3d::Zero();
 };

@@ -241,6 +241,10 @@ private:
   std::unordered_map<std::string, std::vector<std::string>> wall_keys_;
   std::unordered_map<std::string, std::string> wall_active_;
   std::unordered_map<std::string, int> reject_streak_;
+  // Loop closure (gate_.revisit_keyframes): the keyframe of each wall's last edge, and the last
+  // keyframe of the revisit window of the walls being revisited.
+  std::unordered_map<std::string, int> wall_last_keyframe_;
+  std::unordered_map<std::string, int> revisit_until_;
   std::unordered_map<std::string, int> wall_splits_;  // split nodes made so far: names them
   struct SplitNode
   {

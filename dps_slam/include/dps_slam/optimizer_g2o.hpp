@@ -102,6 +102,10 @@ struct OptimizerG2OParameters
   int gate_split_after = 3;
   // A split node with no second edge this many keyframes on is taken out (<= 0: kept).
   int gate_split_confirm_keyframes = 10;
+  // Loop closure: a wall unseen for gate_revisit_keyframes keyframes or more (<= 0: off) is not
+  // rejected, only scaled down, for gate_revisit_window keyframes (GateConfig).
+  int gate_revisit_keyframes = 0;
+  int gate_revisit_window = 20;
   // A3.4: a wall edge over outlier_chi2 after outlier_streak optimizations in a row is
   // switched off and the graph optimized again (main graph only).
   bool outlier_removal_enable = false;

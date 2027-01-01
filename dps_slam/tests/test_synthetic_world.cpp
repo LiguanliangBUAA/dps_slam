@@ -572,6 +572,42 @@ TEST(SyntheticWorld, GateRejectsAWallOffBy50cm)
             << ", untested " << on.untested << ", split " << on.split << std::endl;
 }
 
+// Loop closure through the gate: a 46 m loop in a 20 x 10 m room seen to 2.5 m only, so the left
+// wall x0 is seen at the start and then again only on the last leg, ~75 keyframes later. The yaw
+// drift is a bias the odometry covariance leaves out (0.02 deg a keyframe against ~0.08 deg of
+// drift), as FR-LIO's P_drift leaves out a bias: the marginals say the closure is far too far and
+// the gate rejects it, then splits x0. With gate_revisit_keyframes the revisit is kept, scaled.
+TEST(SyntheticWorld, GateKeepsALoopClosureTheCovarianceCallsImpossible)
+{
+  const auto truth = synth::rectangleLoop(2.0, 1.5, 18.0, 8.5, 1.0, 0.1);
+  const auto walls = synth::room(20.0, 10.0);
+  const auto odom = synth::withYawDrift(truth, 1.5e-4);
+  auto run_with = [&](int revisit, OptimizerG2O::GateCounts & counts, double & end_error) {
+      OptimizerG2OParameters p = synth::realParameters();
+      p.gate_enable = true;
+      p.gate_revisit_keyframes = revisit;
+      synth::Run run(p);
+      run.odom_covariance_.diagonal() << 1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7;
+      run.drive(truth, odom, walls, {0.005, 0.005, 0.01}, 2.5);
+      counts = run.optimizer().gateCounts();
+      const Matched kf = matchKeyframes(run, truth, odom);
+      end_error = (kf.slam.back().translation() - kf.truth.back().translation()).norm();
+      const double raw = (kf.raw.back().translation() - kf.truth.back().translation()).norm();
+      std::cout << "revisit " << revisit << ": end error odometry " << raw << " m, slam " <<
+        end_error << " m; gated " << counts.tested << ", scaled " << counts.scaled <<
+        ", rejected " << counts.rejected << ", split " << counts.split << std::endl;
+      return maxPositionError(kf.slam, kf.truth);
+    };
+  OptimizerG2O::GateCounts off, on;
+  double end_off = 0.0, end_on = 0.0;
+  run_with(0, off, end_off);
+  run_with(30, on, end_on);
+  EXPECT_GT(off.split, 0);
+  EXPECT_EQ(on.split, 0);
+  EXPECT_LT(on.rejected, off.rejected);
+  EXPECT_LT(end_on, 0.5 * end_off);
+}
+
 TEST(SyntheticWorld, DriftFullOdometryEdges)
 {
   synth::Cov6 per_step = synth::Cov6::Zero();

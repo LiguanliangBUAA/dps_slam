@@ -438,6 +438,7 @@ void GraphG2O::addNewObjectDetection(
     addNode(*object_node);
 
     obj_id2node_[_object_detection->getId()] = object_node;
+    wall_last_keyframe_[_object_detection->getId()] = static_cast<int>(odom_keyframes_.size()) - 1;
     FLAG_GRAPH("Added new object ID: " << _object_detection->getId());
     addPlanePriors(dynamic_cast<GraphNodePlane *>(object_node));
   } else if (!gate_.enable) {
@@ -512,6 +513,21 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
   const std::string id = _detection->getId();
   std::vector<std::string> & keys = wall_keys_[id];
   if (keys.empty()) {keys.push_back(id);}
+  const int now = static_cast<int>(odom_keyframes_.size()) - 1;
+  bool revisit = false;
+  if (gate_.revisit_keyframes > 0) {
+    const auto last = wall_last_keyframe_.find(id);
+    if (last != wall_last_keyframe_.end() && now - last->second >= gate_.revisit_keyframes) {
+      revisit_until_[id] = now + gate_.revisit_window;
+      INFO_GRAPH(
+        "Wall " << id << " seen again after " << now - last->second << " keyframes: loop closure");
+    }
+    const auto until = revisit_until_.find(id);
+    if (until != revisit_until_.end()) {
+      revisit = now <= until->second;
+      if (!revisit) {revisit_until_.erase(until);}
+    }
+  }
   struct Candidate
   {
     std::string key;
@@ -545,6 +561,12 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     if (closest < 0 || c.w.d2 < candidates[closest].w.d2) {closest = i;}
     if (!c.g.reject && (chosen < 0 || c.w.d2 < candidates[chosen].w.d2)) {chosen = i;}
   }
+  // Revisited (loop closure): the closest node, scaled, rather than none.
+  bool kept = false;
+  if (chosen < 0 && revisit && closest >= 0) {
+    chosen = closest;
+    kept = true;
+  }
   if (chosen < 0) {
     const auto active = wall_active_.find(id);
     for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
@@ -566,6 +588,7 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     r.d2 = reported->w.d2;
     r.scale = reported->g.scale;
     r.rejected = chosen < 0;
+    r.revisit = kept;
     r.error = reported->w.error;
     r.S_diag = reported->w.S.diagonal();
   }
@@ -585,6 +608,8 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     addEdge(*added);
     reject_streak_[id] = 0;
     wall_active_[id] = c.key;
+    wall_last_keyframe_[id] = now;
+    if (c.tested && !kept) {revisit_until_.erase(id);}  // passed the gate: closed
   } else if (gate_.split_after > 0 && ++reject_streak_[id] >= gate_.split_after) {
     // Every node of the wall has rejected it split_after times in a row: these observations
     // are of something else (a wall struct_slam matched to the wrong one, or a first estimate
@@ -605,6 +630,7 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
         key);
     reject_streak_[id] = 0;
     wall_active_[id] = key;
+    wall_last_keyframe_[id] = now;
     r.split = true;
     r.node = key;
   }

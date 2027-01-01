@@ -73,7 +73,7 @@ public:
       // tested against (id/n of a split wall), and whether it split one off.
       fprintf(gate_file_,
         "keyframe,id,d2,scale,rejected,e_az_deg,e_el_deg,e_d_cm,s_az_deg,s_el_deg,s_d_cm,"
-        "node,split\n");
+        "node,split,revisit\n");
     }
 
     if (odom_file_) {
@@ -279,11 +279,11 @@ public:
     if (!gate_file_) { return; }
     const double deg = 180.0 / M_PI;
     for (const auto & g : gated) {
-      fprintf(gate_file_, "%d,%s,%.6g,%.6g,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%s,%d\n",
+      fprintf(gate_file_, "%d,%s,%.6g,%.6g,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%s,%d,%d\n",
         g.keyframe, g.id.c_str(), g.d2, g.scale, g.rejected ? 1 : 0,
         g.error(0) * deg, g.error(1) * deg, g.error(2) * 100.0,
         std::sqrt(g.S_diag(0)) * deg, std::sqrt(g.S_diag(1)) * deg,
-        std::sqrt(g.S_diag(2)) * 100.0, g.node.c_str(), g.split ? 1 : 0);
+        std::sqrt(g.S_diag(2)) * 100.0, g.node.c_str(), g.split ? 1 : 0, g.revisit ? 1 : 0);
     }
     fflush(gate_file_);
   }

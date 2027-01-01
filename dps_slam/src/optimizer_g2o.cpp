@@ -627,6 +627,8 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   gate_.reject = _params.gate_reject_chi2;
   gate_.split_after = _params.gate_split_after;
   gate_.split_confirm_keyframes = _params.gate_split_confirm_keyframes;
+  gate_.revisit_keyframes = _params.gate_revisit_keyframes;
+  gate_.revisit_window = _params.gate_revisit_window;
   outliers_.enable = _params.outlier_removal_enable;
   outliers_.chi2 = _params.outlier_chi2;
   outliers_.streak = _params.outlier_streak;
@@ -701,7 +703,9 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     plane_merge_covariance_transform_);
   PARAM("gate_enable: " << gate_.enable << ", gate_chi2_wall: " << gate_.accept <<
     ", gate_reject_chi2: " << gate_.reject << ", gate_split_after: " << gate_.split_after <<
-    ", gate_split_confirm_keyframes: " << gate_.split_confirm_keyframes);
+    ", gate_split_confirm_keyframes: " << gate_.split_confirm_keyframes <<
+    ", gate_revisit_keyframes: " << gate_.revisit_keyframes << " (window " << gate_.revisit_window <<
+    ")");
   PARAM("outlier_removal_enable: " << outliers_.enable << ", outlier_chi2: " << outliers_.chi2 <<
     ", outlier_streak: " << outliers_.streak);
   PARAM("wall_merge_azimuth_floor_deg: " << wall_merge_azimuth_floor_rad_ * 180.0 / M_PI <<
