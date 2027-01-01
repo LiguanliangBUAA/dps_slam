@@ -940,9 +940,15 @@ void GraphG2O::proposeRelations()
     r.type = h.cls.type;
     g2o::OptimizableGraph::Edge * edge = nullptr;
     bool accept = false;
+    // Robustness test: a wrong relation, the classified offset turned by inject_angle.
+    const bool wrong = relations_.inject_wrong > 0.0 &&
+      dps_slam::relationDraw(a.key, b.key) < relations_.inject_wrong;
+    const double offset = !wrong ? h.cls.offset :
+      h.cls.offset + (dps_slam::relationDraw(a.key, b.key, 1) < 0.5 ? -1.0 : 1.0) *
+      relations_.inject_angle;
     if (h.cls.type == dps_slam::RelationType::kCoplanar) {
       auto * e = new g2o_custom::EdgePlaneCoplanar();
-      e->setMeasurement(Eigen::Vector2d(h.cls.offset, h.cls.sense));
+      e->setMeasurement(Eigen::Vector2d(offset, h.cls.sense));
       e->setVertex(0, const_cast<g2o::VertexPlane *>(h.pair.first));
       e->setVertex(1, const_cast<g2o::VertexPlane *>(h.pair.second));
       e->computeError();
@@ -960,7 +966,7 @@ void GraphG2O::proposeRelations()
       edge = e;
     } else {
       auto * e = new g2o_custom::EdgePlaneParallel();
-      e->setMeasurement(h.cls.offset);
+      e->setMeasurement(offset);
       e->setVertex(0, const_cast<g2o::VertexPlane *>(h.pair.first));
       e->setVertex(1, const_cast<g2o::VertexPlane *>(h.pair.second));
       e->computeError();
@@ -973,6 +979,7 @@ void GraphG2O::proposeRelations()
       e->setInformation(Eigen::Matrix<double, 1, 1>(1.0 / sa2));
       edge = e;
     }
+    accept = accept || wrong;
     if (!accept) {
       // Tried again when either wall is seen anew (it is among the same k nearest).
       delete edge;
@@ -1001,7 +1008,7 @@ void GraphG2O::proposeRelations()
     related_.insert(rel.planes);
     ++count[{h.pair.first, h.cls.type}];
     ++count[{h.pair.second, h.cls.type}];
-    r.status = "added";
+    r.status = wrong ? "added_wrong" : "added";
     relation_records_.push_back(r);
     ++relation_counts_.added;
   }

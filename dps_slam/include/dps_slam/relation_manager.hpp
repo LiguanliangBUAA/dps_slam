@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -61,6 +62,10 @@ struct RelationConfig
   double dcs_phi = 1.0;
   double prune_scale = 0.1;                 // DCS scale under which an edge counts as rejected
   int prune_streak = 5;                     // ... that many optimizations in a row: removed
+  // Robustness test (C7): this fraction of the hypotheses gets a wrong measurement, the classified
+  // offset plus or minus inject_angle, and skips the chi2 test, so that only DCS can reject it.
+  double inject_wrong = 0.0;
+  double inject_angle = 3.0 * M_PI / 180.0;
 };
 
 enum class RelationType {kNone, kParallel, kOrthogonal, kCoplanar};
@@ -145,12 +150,31 @@ inline double alongWallGap(
 }
 
 // A relation the manager decided on, for slam_relations.csv.
+// A fixed draw in [0, 1) from the two walls' keys (FNV-1a), the same in every run: which
+// relations the robustness test (RelationConfig::inject_wrong) makes wrong, and in which sense.
+inline double relationDraw(const std::string & _a, const std::string & _b, uint64_t _salt = 0)
+{
+  uint64_t h = 1469598103934665603ULL ^ _salt;
+  for (const std::string * s : {&_a, &_b}) {
+    for (const unsigned char c : *s) {
+      h ^= c;
+      h *= 1099511628211ULL;
+    }
+    h ^= 0xff;  // separator: ("ab", "c") and ("a", "bc") differ
+    h *= 1099511628211ULL;
+  }
+  h ^= h >> 33;  // the low bits of FNV are poorly mixed
+  h *= 0xff51afd7ed558ccdULL;
+  h ^= h >> 33;
+  return static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0);
+}
+
 struct RelationRecord
 {
   int keyframe = -1;
   std::string a, b;
   RelationType type = RelationType::kNone;
-  std::string status;  // added, rejected (chi2 test), pruned (DCS)
+  std::string status;  // added, added_wrong (inject_wrong), rejected (chi2 test), pruned (DCS)
   double error_angle = 0.0;  // rad
   double error_dist = 0.0;   // m, coplanar
   double d2 = 0.0;

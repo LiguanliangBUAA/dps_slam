@@ -279,3 +279,21 @@ TEST(RelationManager, DcsScaleAndGap)
   EXPECT_NEAR(dps_slam::alongWallGap(a, c, along), 0.0, 1e-12);
   EXPECT_TRUE(std::isinf(dps_slam::alongWallGap(a, {}, along)));
 }
+
+// The robustness test's draw: fixed for a pair, in [0, 1), about uniform, salt and order matter.
+TEST(RelationManager, RelationDrawIsFixedAndUniform)
+{
+  EXPECT_EQ(dps_slam::relationDraw("12", "40"), dps_slam::relationDraw("12", "40"));
+  EXPECT_NE(dps_slam::relationDraw("12", "40"), dps_slam::relationDraw("12", "40", 1));
+  EXPECT_NE(dps_slam::relationDraw("1", "240"), dps_slam::relationDraw("12", "40"));
+  int below = 0, n = 0;
+  for (int i = 0; i < 100; ++i) {
+    for (int j = i + 1; j < 100; ++j, ++n) {
+      const double d = dps_slam::relationDraw(std::to_string(i), std::to_string(j));
+      ASSERT_GE(d, 0.0);
+      ASSERT_LT(d, 1.0);
+      below += d < 0.3 ? 1 : 0;
+    }
+  }
+  EXPECT_NEAR(static_cast<double>(below) / n, 0.3, 0.02);
+}

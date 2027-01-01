@@ -1266,6 +1266,9 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
   this->get_parameter_or("relation_coplanar_gap_m", optimizer_params.relation_coplanar_gap_m, 2.0);
   this->get_parameter_or("relation_dcs_phi", optimizer_params.relation_dcs_phi, 1.0);
   this->get_parameter_or("relation_prune_streak", optimizer_params.relation_prune_streak, 5);
+  this->get_parameter_or("relation_inject_wrong", optimizer_params.relation_inject_wrong, 0.0);
+  this->get_parameter_or(
+    "relation_inject_angle_deg", optimizer_params.relation_inject_angle_deg, 3.0);
   if (this->has_parameter("wall_vertical_prior_std_deg")) {
     optimizer_params.wall_vertical_prior_std_deg =
       this->get_parameter("wall_vertical_prior_std_deg").as_double();

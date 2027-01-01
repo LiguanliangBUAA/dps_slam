@@ -669,11 +669,13 @@ struct CorridorResult
 };
 
 CorridorResult runCorridor(
-  const Corridor & corridor, bool relations, double yaw_per_step, int max_per_type = 0)
+  const Corridor & corridor, bool relations, double yaw_per_step, int max_per_type = 0,
+  double inject_wrong = 0.0)
 {
   OptimizerG2OParameters params = synth::realParameters();
   params.relations_enable = relations;
   params.relation_max_per_type = max_per_type;
+  params.relation_inject_wrong = inject_wrong;
   synth::Run run(params);
   const auto truth = corridor.truth();
   const auto odom = synth::withYawDrift(truth, yaw_per_step);
@@ -799,6 +801,23 @@ TEST(SyntheticWorld, WrongRelationsDoNotBendTheTrajectory)
   EXPECT_LT(on.end_error, off.end_error);
   EXPECT_LT(on.max_error, 1.1 * off.max_error);
   EXPECT_GT(on.counts.rejected + on.counts.pruned + down, 0);
+}
+
+// C7's switch: 30% of the relations made 3 deg wrong and let past the chi2 test; DCS has to keep
+// the corridor no worse than without relations.
+TEST(SyntheticWorld, InjectedWrongRelationsAreHeldOffByDcs)
+{
+  Corridor corridor;
+  const double drift = 2e-4;
+  const CorridorResult off = runCorridor(corridor, false, drift);
+  const CorridorResult on = runCorridor(corridor, true, drift);
+  const CorridorResult wrong = runCorridor(corridor, true, drift, 0, 0.3);
+  std::cout << "injected wrong relations: end error off " << off.end_error << " m, on " <<
+    on.end_error << " m, 30% wrong " << wrong.end_error << " m (max " << off.max_error << " / " <<
+    on.max_error << " / " << wrong.max_error << "); added " << wrong.counts.added << ", pruned " <<
+    wrong.counts.pruned << std::endl;
+  EXPECT_LT(wrong.end_error, off.end_error);
+  EXPECT_LT(wrong.max_error, 1.1 * off.max_error);
 }
 
 }  // namespace

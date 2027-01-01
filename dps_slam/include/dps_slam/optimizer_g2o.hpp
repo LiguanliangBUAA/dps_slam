@@ -124,6 +124,8 @@ struct OptimizerG2OParameters
   double relation_coplanar_gap_m = 2.0;
   double relation_dcs_phi = 1.0;
   int relation_prune_streak = 5;
+  double relation_inject_wrong = 0.0;  // C7: fraction of wrong relations (test only)
+  double relation_inject_angle_deg = 3.0;
   // Std (deg) of a prior keeping every wall (plane) landmark vertical; <= 0 disables it.
   double wall_vertical_prior_std_deg = 0.0;
   double wall_manhattan_prior_std_deg = 0.0;

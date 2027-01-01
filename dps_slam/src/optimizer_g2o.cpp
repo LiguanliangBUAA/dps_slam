@@ -649,6 +649,8 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
   relations_.coplanar_gap = _params.relation_coplanar_gap_m;
   relations_.dcs_phi = _params.relation_dcs_phi;
   relations_.prune_streak = _params.relation_prune_streak;
+  relations_.inject_wrong = _params.relation_inject_wrong;
+  relations_.inject_angle = _params.relation_inject_angle_deg * M_PI / 180.0;
   main_graph->setRelations(relations_);  // main graph only
   main_graph->setGainThreshold(_params.optimizer_gain_threshold);
   PARAM("optimizer_gain_threshold: " << _params.optimizer_gain_threshold);
@@ -709,7 +711,9 @@ void OptimizerG2O::setParameters(const OptimizerG2OParameters & _params)
     "), angle_tol_deg: " << relations_.angle_tol * 180.0 / M_PI << ", sigma_angle_deg: " <<
     relations_.sigma_angle * 180.0 / M_PI << ", sigma_dist_m: " << relations_.sigma_dist <<
     ", k: " << relations_.k_candidates << ", max_per_type: " << relations_.max_per_type << ", coplanar_gap_m: " << relations_.coplanar_gap <<
-    ", dcs_phi: " << relations_.dcs_phi << ", prune_streak: " << relations_.prune_streak);
+    ", dcs_phi: " << relations_.dcs_phi << ", prune_streak: " << relations_.prune_streak <<
+    ", inject_wrong: " << relations_.inject_wrong << " (" <<
+    relations_.inject_angle * 180.0 / M_PI << " deg)");
   PARAM(PRINT_VAR(restrict_map_odom_correction_to_xy_yaw_));
   PARAM(PRINT_VAR(level_keyframes_to_odometry_));
   PARAM(PRINT_VAR(use_dual_graph_));
