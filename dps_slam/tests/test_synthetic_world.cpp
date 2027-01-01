@@ -608,6 +608,43 @@ TEST(SyntheticWorld, GateKeepsALoopClosureTheCovarianceCallsImpossible)
   EXPECT_LT(end_on, 0.5 * end_off);
 }
 
+// Heading error through the gate: the odometry turns 5 deg too far at once, a jump its covariance
+// calls impossible, so every wall seen after it is rejected (and split off): the graph keeps the
+// wrong heading. All of them are off the same way, which no wrong wall does: with
+// gate_consensus_window they go in, and the walls take the jump out.
+TEST(SyntheticWorld, GateConsensusTakesAHeadingJumpOut)
+{
+  std::vector<synth::Pose> odom{kTruth.front()};
+  for (size_t k = 1; k < kTruth.size(); ++k) {
+    const double jump = k == 100 ? 5.0 * M_PI / 180.0 : 0.0;
+    odom.push_back(
+      odom.back() * kTruth[k - 1].inverse() * kTruth[k] *
+      Eigen::AngleAxisd(jump, Eigen::Vector3d::UnitZ()));
+  }
+  auto run_with = [&](int window, OptimizerG2O::GateCounts & counts) {
+      OptimizerG2OParameters p = synth::realParameters();
+      p.gate_enable = true;
+      p.gate_consensus_window = window;
+      synth::Run run(p);
+      run.odom_covariance_.diagonal() << 1e-4, 1e-4, 1e-4, 1e-7, 1e-7, 1e-7;
+      run.drive(kTruth, odom, kRoom, {0.005, 0.005, 0.01});
+      counts = run.optimizer().gateCounts();
+      const Matched kf = matchKeyframes(run, kTruth, odom);
+      const double end = (kf.slam.back().translation() - kf.truth.back().translation()).norm();
+      const double raw = (kf.raw.back().translation() - kf.truth.back().translation()).norm();
+      std::cout << "consensus window " << window << ": end error odometry " << raw << " m, slam " <<
+        end << " m; gated " << counts.tested << ", scaled " << counts.scaled << ", rejected " <<
+        counts.rejected << ", split " << counts.split << std::endl;
+      return end;
+    };
+  OptimizerG2O::GateCounts off, on;
+  const double end_off = run_with(0, off);
+  const double end_on = run_with(10, on);
+  EXPECT_GT(off.split, 0);
+  EXPECT_EQ(on.split, 0);
+  EXPECT_LT(end_on, 0.5 * end_off);
+}
+
 TEST(SyntheticWorld, DriftFullOdometryEdges)
 {
   synth::Cov6 per_step = synth::Cov6::Zero();

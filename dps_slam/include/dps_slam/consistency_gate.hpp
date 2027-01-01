@@ -99,6 +99,14 @@ struct GateConfig
   // reject; the scaled edges close the loop gradually. <= 0: off.
   int revisit_keyframes = 0;
   int revisit_window = 20;
+  // Pose error: an observation the gate rejects goes in after all (unscaled) when, within the
+  // last consensus_window keyframes, another wall was rejected with an azimuth innovation of the
+  // same sign and within consensus_tol_rad of it (both at least half of that). A heading error
+  // of the keyframe moves every wall's azimuth the same way; a wrong wall moves only its own.
+  // Without this, after a wrong rotation the gate keeps out the walls that would undo it.
+  // <= 0: off.
+  int consensus_window = 0;
+  double consensus_tol_rad = 3.0 * M_PI / 180.0;
 };
 
 // A3.4: after each optimization, a wall edge whose chi2 is over chi2 that many optimizations in
@@ -130,6 +138,7 @@ struct GateRecord
   double scale = 1.0;
   bool rejected = false;
   bool revisit = false;  // past reject, kept (scaled) as a loop closure
+  bool consensus = false;  // past reject, kept: another wall was rejected the same way
   Eigen::Vector3d error = Eigen::Vector3d::Zero();
   Eigen::Vector3d S_diag = Eigen::Vector3d::Zero();
 };

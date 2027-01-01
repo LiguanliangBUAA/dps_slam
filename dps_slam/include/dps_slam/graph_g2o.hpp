@@ -245,6 +245,18 @@ private:
   // keyframe of the revisit window of the walls being revisited.
   std::unordered_map<std::string, int> wall_last_keyframe_;
   std::unordered_map<std::string, int> revisit_until_;
+  // Gate consensus (gate_.consensus_window): the recent rejected (or consensus-kept)
+  // observations, oldest first.
+  struct RejectedAzimuth
+  {
+    std::string id;
+    int keyframe = 0;
+    double azimuth = 0.0;  // innovation, rad
+  };
+  std::vector<RejectedAzimuth> recent_rejections_;
+  // true: an observation of _id rejected at _keyframe with azimuth innovation _azimuth agrees
+  // with a recent rejection of another wall. Logs it either way.
+  bool rejectionConsensus(const std::string & _id, int _keyframe, double _azimuth);
   std::unordered_map<std::string, int> wall_splits_;  // split nodes made so far: names them
   struct SplitNode
   {

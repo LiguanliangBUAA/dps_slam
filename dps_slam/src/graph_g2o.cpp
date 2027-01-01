@@ -567,6 +567,15 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     chosen = closest;
     kept = true;
   }
+  // A heading error, not a wrong wall: another wall was rejected the same way.
+  bool agreed = false;
+  if (chosen < 0 && !kept && closest >= 0 && gate_.consensus_window > 0 &&
+    rejectionConsensus(id, now, candidates[closest].w.error(0)))
+  {
+    chosen = closest;
+    candidates[chosen].g.scale = 1.0;
+    agreed = true;
+  }
   if (chosen < 0) {
     const auto active = wall_active_.find(id);
     for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
@@ -589,6 +598,7 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     r.scale = reported->g.scale;
     r.rejected = chosen < 0;
     r.revisit = kept;
+    r.consensus = agreed;
     r.error = reported->w.error;
     r.S_diag = reported->w.S.diagonal();
   }
@@ -609,7 +619,7 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     reject_streak_[id] = 0;
     wall_active_[id] = c.key;
     wall_last_keyframe_[id] = now;
-    if (c.tested && !kept) {revisit_until_.erase(id);}  // passed the gate: closed
+    if (c.tested && !kept && !agreed) {revisit_until_.erase(id);}  // passed the gate: closed
   } else if (gate_.split_after > 0 && ++reject_streak_[id] >= gate_.split_after) {
     // Every node of the wall has rejected it split_after times in a row: these observations
     // are of something else (a wall struct_slam matched to the wrong one, or a first estimate
@@ -640,6 +650,34 @@ void GraphG2O::addGatedWallObservation(ObjectDetection * _detection)
     delete c.edge;
   }
   if (reported) {gate_records_.push_back(r);}
+}
+
+bool GraphG2O::rejectionConsensus(const std::string & _id, int _keyframe, double _azimuth)
+{
+  auto & log = recent_rejections_;
+  log.erase(
+    std::remove_if(
+      log.begin(), log.end(), [&](const RejectedAzimuth & _r) {
+        return _keyframe - _r.keyframe > gate_.consensus_window;
+      }), log.end());
+  const double tol = gate_.consensus_tol_rad;
+  bool agreed = false;
+  if (std::abs(_azimuth) >= 0.5 * tol) {
+    for (const auto & r : log) {
+      if (r.id == _id || std::abs(r.azimuth) < 0.5 * tol) {continue;}
+      if ((r.azimuth > 0.0) == (_azimuth > 0.0) && std::abs(r.azimuth - _azimuth) <= tol) {
+        agreed = true;
+        break;
+      }
+    }
+  }
+  log.push_back(RejectedAzimuth{_id, _keyframe, _azimuth});
+  if (agreed) {
+    INFO_GRAPH(
+      "Wall " << _id << " rejected with azimuth innovation " << _azimuth * 180.0 / M_PI <<
+        " deg, as another wall was: a heading error, kept");
+  }
+  return agreed;
 }
 
 void GraphG2O::pruneSplitNodes()

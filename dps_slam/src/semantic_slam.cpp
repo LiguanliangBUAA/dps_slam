@@ -1245,6 +1245,9 @@ OptimizerG2OParameters SemanticSlam::getOptimizerParameters() {
     "gate_split_confirm_keyframes", optimizer_params.gate_split_confirm_keyframes, 10);
   this->get_parameter_or("gate_revisit_keyframes", optimizer_params.gate_revisit_keyframes, 0);
   this->get_parameter_or("gate_revisit_window", optimizer_params.gate_revisit_window, 20);
+  this->get_parameter_or("gate_consensus_window", optimizer_params.gate_consensus_window, 0);
+  this->get_parameter_or(
+    "gate_consensus_tol_deg", optimizer_params.gate_consensus_tol_deg, 3.0);
   this->get_parameter_or(
     "outlier_removal_enable", optimizer_params.outlier_removal_enable, false);
   this->get_parameter_or("outlier_chi2", optimizer_params.outlier_chi2, 16.3);

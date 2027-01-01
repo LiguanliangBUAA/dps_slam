@@ -106,6 +106,11 @@ struct OptimizerG2OParameters
   // rejected, only scaled down, for gate_revisit_window keyframes (GateConfig).
   int gate_revisit_keyframes = 0;
   int gate_revisit_window = 20;
+  // Heading error: a rejected wall observation goes in when another wall was rejected with an
+  // azimuth innovation of the same sign within gate_consensus_tol_deg, in the last
+  // gate_consensus_window keyframes (<= 0: off; GateConfig).
+  int gate_consensus_window = 0;
+  double gate_consensus_tol_deg = 3.0;
   // A3.4: a wall edge over outlier_chi2 after outlier_streak optimizations in a row is
   // switched off and the graph optimized again (main graph only).
   bool outlier_removal_enable = false;
