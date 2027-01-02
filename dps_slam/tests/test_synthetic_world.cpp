@@ -743,9 +743,10 @@ struct CorridorResult
 
 CorridorResult runCorridor(
   const Corridor & corridor, bool relations, double yaw_per_step, int max_per_type = 0,
-  double inject_wrong = 0.0)
+  double inject_wrong = 0.0, double azimuth_floor_deg = 0.0)
 {
   OptimizerG2OParameters params = synth::realParameters();
+  params.wall_merge_azimuth_floor_deg = azimuth_floor_deg;
   params.relations_enable = relations;
   params.relation_max_per_type = max_per_type;
   params.relation_inject_wrong = inject_wrong;
@@ -786,6 +787,34 @@ TEST(SyntheticWorld, RelationsCarryTheHeadingDownACorridor)
   // 16 cm / 0.71 deg to 5.7 cm / 0.25 deg with k = 5 (32 relations).
   EXPECT_LT(on.end_error, 0.4 * off.end_error);
   EXPECT_LT(on.end_yaw_error, 0.4 * off.end_yaw_error);
+}
+
+// Task 3 1-2 (lab bag): a floor on the merged wall edges' azimuth std stops the graph from turning
+// the robot to follow wall angles that disagree with the walls' positions by ~0.3 deg (2 deg takes
+// that 0.7 deg correction down to 0.15 deg), but it also takes away the heading information the walls
+// correct real drift with. Config as config/real/dps_slam_walls.yaml. Measured: room loop max error
+// 4.8 / 19.3 / 32.5 cm and corridor end 16 / 35 / 39 cm at 0 / 1 / 2 deg, so the floor stays off
+// (default 0); only 0 must pass, the others are printed.
+TEST(SyntheticWorld, WallsCorrectYawDriftWithAzimuthFloor)
+{
+  const auto odom = synth::withYawDrift(kTruth, 2e-3);
+  Corridor corridor;
+  for (double floor : {0.0, 1.0, 2.0}) {
+    OptimizerG2OParameters params = synth::realParameters();
+    params.wall_merge_distance_floor_m = 0.04;
+    params.optimizer_gain_threshold = 1e-3;
+    params.wall_merge_azimuth_floor_deg = floor;
+    synth::Run run(params);
+    run.drive(kTruth, odom, kRoom, {0.005, 0.005, 0.01});
+    const Matched kf = matchKeyframes(run, kTruth, odom);
+    const double raw_error = maxPositionError(kf.raw, kf.truth);
+    const double slam_error = maxPositionError(kf.slam, kf.truth);
+    const CorridorResult c = runCorridor(corridor, false, 2e-4, 0, 0.0, floor);
+    std::cout << "azimuth floor " << floor << " deg: room loop max keyframe error odometry " <<
+      raw_error << " m, slam " << slam_error << " m; corridor end " << c.end_error << " m / " <<
+      c.end_yaw_error * 180.0 / M_PI << " deg, max " << c.max_error << " m" << std::endl;
+    if (floor == 0.0) {EXPECT_LT(slam_error, 0.25 * raw_error);}
+  }
 }
 
 // Pieces next to each other share the keyframe their merge hangs on (dual graph), so a piece
