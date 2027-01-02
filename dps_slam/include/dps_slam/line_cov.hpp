@@ -31,6 +31,8 @@
 #ifndef DPS_SLAM__LINE_COV_HPP_
 #define DPS_SLAM__LINE_COV_HPP_
 
+#include <cmath>
+
 #include <Eigen/Dense>
 
 namespace dps_slam
@@ -61,6 +63,19 @@ inline Eigen::Matrix2d transformLineCovariance(
   Eigen::Matrix2d J;
   J << 1.0, 0.0, a, 1.0;
   return J * line * J.transpose();
+}
+
+// The line's [theta, rho] covariance with the angle variance times angle_scale and the distance
+// variance times distance_scale, the correlation kept: D C D, D = diag(sqrt(angle_scale),
+// sqrt(distance_scale)). For wall_angle_covariance_scale / wall_distance_covariance_scale: the
+// detections of one wall are treated as independent, but their distance errors are correlated from
+// one keyframe to the next (AR(1) r ~0.65-0.7, information counted ~5 times, plan.md task 3 1-2)
+// far more than their angle errors (r ~0.2), so one scale for both cannot undo it.
+inline Eigen::Matrix2d scaleLineCovariance(
+  const Eigen::Matrix2d & line, double angle_scale, double distance_scale)
+{
+  const Eigen::Vector2d d(std::sqrt(angle_scale), std::sqrt(distance_scale));
+  return d.asDiagonal() * line * d.asDiagonal();
 }
 
 }  // namespace dps_slam

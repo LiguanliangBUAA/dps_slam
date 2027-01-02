@@ -201,6 +201,9 @@ private:
   bool line_covariance_transform_ = false;
   // Scales a wall line's [theta, rho] covariance (not detection_covariance_factor's fallback)
   double wall_covariance_scale_ = 1.0;
+  // And its angle and distance variances on their own (scaleLineCovariance(), both > 0)
+  double wall_angle_covariance_scale_ = 1.0;
+  double wall_distance_covariance_scale_ = 1.0;
   // Labels of POINT detections mapped as 3D point landmarks ("gate" and, e.g., box3d's object classes)
   std::vector<std::string> point_labels_ = {"gate"};
   // Labels of POSE detections mapped as SE3 landmarks ("aruco" and, e.g., box3d's 3D boxes of any class)

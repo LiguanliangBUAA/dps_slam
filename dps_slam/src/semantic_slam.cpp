@@ -118,6 +118,15 @@ SemanticSlam::SemanticSlam(rclcpp::NodeOptions & options)
   PARAM(PRINT_VAR(line_covariance_transform_));
   wall_covariance_scale_ = this->get_parameter_or("wall_covariance_scale", 1.0);
   PARAM(PRINT_VAR(wall_covariance_scale_));
+  wall_angle_covariance_scale_ = this->get_parameter_or("wall_angle_covariance_scale", 1.0);
+  wall_distance_covariance_scale_ = this->get_parameter_or("wall_distance_covariance_scale", 1.0);
+  if (wall_angle_covariance_scale_ <= 0.0 || wall_distance_covariance_scale_ <= 0.0) {
+    WARN("wall_angle_covariance_scale and wall_distance_covariance_scale must be > 0: using 1");
+    wall_angle_covariance_scale_ = 1.0;
+    wall_distance_covariance_scale_ = 1.0;
+  }
+  PARAM(PRINT_VAR(wall_angle_covariance_scale_));
+  PARAM(PRINT_VAR(wall_distance_covariance_scale_));
 
   if (this->has_parameter("point_labels")) {
     point_labels_ = this->get_parameter("point_labels").as_string_array();
@@ -921,7 +930,9 @@ void SemanticSlam::processLineDetection(
     _msg.geometry.line.covariance.data());
   Eigen::Matrix<double, 3, 3> plane_covariance = Eigen::Matrix3d::Zero();
   if (!line_covariance.isZero()) {
-    Eigen::Matrix2d line_cov = line_covariance * wall_covariance_scale_;
+    Eigen::Matrix2d line_cov = dps_slam::scaleLineCovariance(
+      line_covariance * wall_covariance_scale_, wall_angle_covariance_scale_,
+      wall_distance_covariance_scale_);
     if (line_covariance_transform_ && line_translation) {
       line_cov = dps_slam::transformLineCovariance(line_cov, plane.normal(), *line_translation);
     }

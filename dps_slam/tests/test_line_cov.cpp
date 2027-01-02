@@ -80,6 +80,20 @@ TEST(LineCov, ElevationAndNoCorrelation)
   EXPECT_EQ(m(2, 0), 0.0);
 }
 
+// Angle and distance variances scaled on their own, the correlation coefficient kept.
+TEST(LineCov, ScaleKeepsTheCorrelation)
+{
+  Eigen::Matrix2d c;
+  c << 4e-4, 3e-4, 3e-4, 9e-4;
+  const Eigen::Matrix2d s = dps_slam::scaleLineCovariance(c, 0.5, 4.0);
+  EXPECT_NEAR(s(0, 0), 2e-4, 1e-15);
+  EXPECT_NEAR(s(1, 1), 36e-4, 1e-15);
+  EXPECT_NEAR(s(0, 1), s(1, 0), 1e-18);
+  EXPECT_NEAR(
+    s(0, 1) / std::sqrt(s(0, 0) * s(1, 1)), c(0, 1) / std::sqrt(c(0, 0) * c(1, 1)), 1e-12);
+  EXPECT_EQ(dps_slam::scaleLineCovariance(c, 1.0, 1.0), c);
+}
+
 // The Jacobian against moving a perturbed line with g2o's transform.
 TEST(LineCov, TransformJacobianMatchesPlane3D)
 {
