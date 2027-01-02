@@ -110,6 +110,8 @@ private:
   visualization_msgs::msg::MarkerArray generateVizNodesMsg(std::shared_ptr<GraphG2O> & _graph);
   visualization_msgs::msg::MarkerArray generateVizEdgesMsg(std::shared_ptr<GraphG2O> & _graph);
   visualization_msgs::msg::MarkerArray generateVizRelationsMsg(std::shared_ptr<GraphG2O> & _graph);
+  visualization_msgs::msg::MarkerArray generateVizGeometricRelationsMsg(
+    std::shared_ptr<GraphG2O> & _graph);
   visualization_msgs::msg::MarkerArray generateCleanMarkersMsg();
   void updateMapOdomTransform(const std_msgs::msg::Header & _header);
   void updateEarthMapTransform(const std_msgs::msg::Header & _header);
@@ -218,6 +220,7 @@ private:
   bool use_dual_graph_ = true;
   bool restrict_map_odom_correction_to_xy_yaw_ = true;
   bool visualize_graphs_ = false;
+  bool viz_relations_ = true;
   bool generate_orientation_cov_by_distance_ = false;
 
 

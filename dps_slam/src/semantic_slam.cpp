@@ -161,6 +161,9 @@ SemanticSlam::SemanticSlam(rclcpp::NodeOptions & options)
 
 // VISUALIZATION
   visualize_graphs_ = this->get_parameter("visualize_graphs").as_bool();
+  // Display only: with relation edges off, still draw the relations the walls look like
+  // (generateVizGeometricRelationsMsg). Changes nothing in the graph.
+  this->get_parameter_or("viz_relations", viz_relations_, true);
   std::string viz_main_markers_topic = this->get_parameter("viz_main_markers_topic").as_string();
   std::string viz_temp_markers_topic = this->get_parameter("viz_temp_markers_topic").as_string();
 
@@ -1005,7 +1008,88 @@ void SemanticSlam::visualizeMainGraph()
   viz_main_markers_pub_->publish(viz_edges_msg);
   if (optimizer_ptr_->relationsEnabled()) {
     viz_main_markers_pub_->publish(generateVizRelationsMsg(optimizer_ptr_->main_graph));
+  } else if (viz_relations_) {
+    viz_main_markers_pub_->publish(generateVizGeometricRelationsMsg(optimizer_ptr_->main_graph));
   }
+}
+
+// Display only, when the relation edges are off: each wall linked to its k nearest walls
+// (relation_k_candidates, by the middles of their observed extents) that Module B's classifier
+// (relation_angle_tol_deg, relation_sigma_dist_m, relation_coplanar_gap_m) finds parallel,
+// orthogonal or coplanar on the current estimates, in the colours of generateVizRelationsMsg,
+// thinner and fainter, in namespace relations_display. No edge, no marginals, no chi2 test.
+visualization_msgs::msg::MarkerArray SemanticSlam::generateVizGeometricRelationsMsg(
+  std::shared_ptr<GraphG2O> & _graph)
+{
+  const dps_slam::RelationConfig & cfg = optimizer_ptr_->relationConfig();
+  struct Wall
+  {
+    std::string key;
+    Eigen::Vector3d normal, middle;
+    double distance;
+    const std::vector<Eigen::Vector3d> * boundary;
+  };
+  std::vector<Wall> walls;
+  for (const auto & object : _graph->getObjectNodes()) {
+    auto * plane = dynamic_cast<GraphNodePlane *>(object.second);
+    if (!plane) {continue;}
+    const auto & b = plane->getBoundary();
+    if (b.size() < 2) {continue;}
+    const g2o::Plane3D p = plane->getVertexPlane()->estimate();
+    walls.push_back({object.first, p.normal(), 0.5 * (b[0] + b[1]), p.distance(), &b});
+  }
+  std::sort(walls.begin(), walls.end(), [](const Wall & a, const Wall & b) {return a.key < b.key;});
+
+  visualization_msgs::msg::Marker m;
+  m.header.frame_id = earth_frame_;
+  m.ns = "relations_display";
+  m.id = 0;
+  m.type = visualization_msgs::msg::Marker::LINE_LIST;
+  m.pose.orientation.w = 1.0;
+  m.scale.x = 0.02;
+  std::set<std::pair<size_t, size_t>> done;
+  const size_t k = static_cast<size_t>(std::max(cfg.k_candidates, 0));
+  for (size_t i = 0; i < walls.size(); ++i) {
+    std::vector<std::pair<double, size_t>> near;
+    for (size_t j = 0; j < walls.size(); ++j) {
+      if (j != i) {near.emplace_back((walls[j].middle - walls[i].middle).norm(), j);}
+    }
+    const size_t n = std::min(near.size(), k);
+    std::partial_sort(near.begin(), near.begin() + n, near.end());
+    for (size_t r = 0; r < n; ++r) {
+      const size_t j = near[r].second;
+      if (!done.insert({std::min(i, j), std::max(i, j)}).second) {continue;}
+      const Wall & a = walls[i];
+      const Wall & b = walls[j];
+      const Eigen::Vector3d along = a.normal.cross(Eigen::Vector3d::UnitZ());
+      const double gap = along.norm() > 1e-6 ?
+        dps_slam::alongWallGap(*a.boundary, *b.boundary, along.normalized()) :
+        std::numeric_limits<double>::infinity();
+      const dps_slam::RelationClass cls = dps_slam::classifyRelation(
+        a.normal, a.distance, b.normal, b.distance, gap, cfg.sigma_dist, cfg);
+      std_msgs::msg::ColorRGBA c;
+      switch (cls.type) {
+        case dps_slam::RelationType::kParallel: c.r = 0.2f; c.g = 0.4f; c.b = 1.0f; break;
+        case dps_slam::RelationType::kOrthogonal: c.r = 0.1f; c.g = 0.8f; c.b = 0.2f; break;
+        case dps_slam::RelationType::kCoplanar: c.r = 1.0f; c.g = 0.55f; c.b = 0.0f; break;
+        default: continue;
+      }
+      c.a = 0.7f;
+      for (const Eigen::Vector3d * p : {&a.middle, &b.middle}) {
+        geometry_msgs::msg::Point q;
+        q.x = p->x();
+        q.y = p->y();
+        q.z = p->z();
+        m.points.push_back(q);
+        m.colors.push_back(c);
+      }
+    }
+  }
+  m.action = m.points.empty() ? visualization_msgs::msg::Marker::DELETE :
+    visualization_msgs::msg::Marker::ADD;
+  visualization_msgs::msg::MarkerArray out;
+  out.markers.push_back(m);
+  return out;
 }
 
 // Module B: every relation edge of the main graph as a line between the middles of its walls'

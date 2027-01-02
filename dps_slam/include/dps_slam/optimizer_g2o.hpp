@@ -159,6 +159,7 @@ public:
   };
   const GateCounts & gateCounts() const {return gate_counts_;}
   bool relationsEnabled() const {return relations_.enable;}
+  const dps_slam::RelationConfig & relationConfig() const {return relations_;}
   std::shared_ptr<GraphG2O> main_graph;
   std::shared_ptr<GraphG2O> temp_graph;
   std::mutex graph_mutex_;
