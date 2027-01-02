@@ -83,6 +83,11 @@ public:
 
   void detectionsCallback(const dps_slam_msgs::msg::DetectionWithIDArray::SharedPtr msg);
 
+  // The optimized keyframe trajectory, TUM format (t x y z qx qy qz qw, earth frame), to the
+  // trajectory_output parameter's path; nothing when it is empty (the default). Call it once
+  // the executor has stopped.
+  void writeFinalTrajectory();
+
 private:
   Eigen::Isometry3d generatePoseFromMsg(
     const geometry_msgs::msg::Pose & _pose, const std_msgs::msg::Header & _header);

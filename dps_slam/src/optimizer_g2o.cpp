@@ -206,9 +206,11 @@ bool OptimizerG2O::handleNewOdom(
     last_odometry_added_.covariance = _new_odometry.covariance;
     last_odometry_added_.drift = _new_odometry.drift;
     last_odometry_added_.has_drift = _new_odometry.has_drift;
+    last_odometry_added_.stamp_ns = _new_odometry.stamp_ns;
     main_graph->addNewKeyframe(
       new_odometry_info.map_ref, new_odometry_info.increment,
       new_odometry_info.covariance_matrix);
+    keyframe_stamps_ns_.push_back(_new_odometry.stamp_ns);
   }
 
   if (!use_dual_graph_) {
@@ -482,7 +484,9 @@ bool OptimizerG2O::handleNewOdom(
     if (csv_logger_) {
       auto optimized = getOptimizedPose();
       auto corrected = earth_map_transform_ * map_odom_tranform_ * last_odometry_added_.odometry;
-      csv_logger_->logKeyframe(0, 0,
+      csv_logger_->logKeyframe(
+        last_odometry_added_.stamp_ns / 1000000000,
+        static_cast<uint32_t>(last_odometry_added_.stamp_ns % 1000000000),
         last_odometry_added_.odometry,
         static_cast<int>(main_graph->graph_->vertices().size()),
         static_cast<int>(main_graph->graph_->edges().size()),
@@ -861,6 +865,25 @@ std::vector<Eigen::Isometry3d> OptimizerG2O::getMainGraphKeyframeRawPoses()
 {
   std::lock_guard<std::mutex> lock(graph_mutex_);
   return main_graph->getOdomKeyframeRawPoses();
+}
+
+std::vector<std::pair<int64_t, Eigen::Isometry3d>> OptimizerG2O::getKeyframeTrajectory()
+{
+  std::lock_guard<std::mutex> lock(graph_mutex_);
+  std::vector<std::pair<int64_t, Eigen::Isometry3d>> out;
+  const std::vector<Eigen::Isometry3d> poses = main_graph->getOdomKeyframePoses();
+  // Before them: the graph's origin keyframes (setFixedObjects, the map node), with no stamp
+  if (poses.size() < keyframe_stamps_ns_.size()) {
+    ERROR("getKeyframeTrajectory: " << keyframe_stamps_ns_.size() << " keyframe stamps but " <<
+      poses.size() << " keyframes in the graph");
+    return out;
+  }
+  const size_t first = poses.size() - keyframe_stamps_ns_.size();
+  out.reserve(keyframe_stamps_ns_.size());
+  for (size_t i = 0; i < keyframe_stamps_ns_.size(); ++i) {
+    out.emplace_back(keyframe_stamps_ns_[i], poses[first + i]);
+  }
+  return out;
 }
 
 bool OptimizerG2O::generateDetectionOdometryInfo(

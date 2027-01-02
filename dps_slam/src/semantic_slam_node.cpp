@@ -58,6 +58,7 @@ int main(int argc, char ** argv)
   // rclcpp::spin(node);
   executor.add_node(node);
   executor.spin();
+  node->writeFinalTrajectory();
   rclcpp::shutdown();
   return 0;
 }

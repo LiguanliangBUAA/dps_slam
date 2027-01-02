@@ -323,6 +323,7 @@ void SemanticSlam::processOdometryReceived(
     OdometryWithCovariance odometry_received_;
     odometry_received_.odometry = _odom_pose;
     odometry_received_.covariance = _odom_covariance;
+    odometry_received_.stamp_ns = rclcpp::Time(_header.stamp).nanoseconds();
     if (_drift) {
       odometry_received_.drift = *_drift;
       odometry_received_.has_drift = true;
@@ -381,6 +382,30 @@ void SemanticSlam::processOdometryReceived(
     corrected_path_msg.poses.emplace_back(pose_stamped_msg);
     corrected_path_pub_->publish(corrected_path_msg);
   }
+}
+
+void SemanticSlam::writeFinalTrajectory()
+{
+  std::string path;
+  this->get_parameter_or("trajectory_output", path, std::string(""));
+  if (path.empty() || !optimizer_ptr_) {return;}
+  const auto trajectory = optimizer_ptr_->getKeyframeTrajectory();
+  FILE * f = fopen(path.c_str(), "w");
+  if (!f) {
+    ERROR("trajectory_output: cannot write " << path);
+    return;
+  }
+  fprintf(f, "# DPS-SLAM optimized keyframes, %s in %s: t x y z qx qy qz qw\n",
+    robot_frame_.c_str(), earth_frame_.c_str());
+  for (const auto & [stamp_ns, pose] : trajectory) {
+    const Eigen::Vector3d p = pose.translation();
+    const Eigen::Quaterniond q(pose.rotation());
+    fprintf(f, "%ld.%09ld %.6f %.6f %.6f %.9f %.9f %.9f %.9f\n",
+      static_cast<long>(stamp_ns / 1000000000), static_cast<long>(stamp_ns % 1000000000),
+      p.x(), p.y(), p.z(), q.x(), q.y(), q.z(), q.w());
+  }
+  fclose(f);
+  PARAM("Final trajectory: " << trajectory.size() << " keyframes to " << path);
 }
 
 void SemanticSlam::odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg)

@@ -174,6 +174,9 @@ public:
   std::vector<Eigen::Isometry3d> getMainGraphKeyframePoses();
   // Raw odometry pose each keyframe was created with, same order as above.
   std::vector<Eigen::Isometry3d> getMainGraphKeyframeRawPoses();
+  // The keyframes handleNewOdom() added, stamp (ns) and current optimized pose in the earth
+  // frame (the graph's frame), in insertion order: the final trajectory (trajectory_output).
+  std::vector<std::pair<int64_t, Eigen::Isometry3d>> getKeyframeTrajectory();
   Eigen::Isometry3d filterTransform(Eigen::Isometry3d _last_transform, Eigen::Isometry3d _new_transform);
 
   bool handleNewOdom(
@@ -212,6 +215,9 @@ private:
   double rotation_distance_from_last_node_ = 0.0;
   double map_odom_transform_alpha_ = 1.0;
   OdometryWithCovariance last_odometry_added_;
+  // Stamp of each keyframe handleNewOdom() added to main_graph, in order: they are the last
+  // keyframe_stamps_ns_.size() of main_graph's odometry keyframes.
+  std::vector<int64_t> keyframe_stamps_ns_;
   OdometryWithCovariance last_detection_odometry_added_;
   Eigen::Isometry3d map_odom_tranform_;
   Eigen::Isometry3d earth_map_transform_;

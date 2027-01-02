@@ -77,6 +77,8 @@ struct OdometryWithCovariance
   // FR-LIO's accumulated world-tangent drift covariance at this pose (odom_drift), when known.
   Eigen::Matrix<double, 6, 6> drift = Eigen::Matrix<double, 6, 6>::Zero();
   bool has_drift = false;
+  // The message's stamp (ns), for the keyframe log and the final trajectory.
+  int64_t stamp_ns = 0;
 };
 
 struct FixedObject
